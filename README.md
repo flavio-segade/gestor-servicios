@@ -26,6 +26,20 @@ Esta ejecución registra una consulta de información. La app no consulta la cue
 
 SQLite permite ejecutar el piloto hoy sin instalar un servidor de base de datos adicional. Usa consultas parametrizadas, restricciones y persistencia en disco. PostgreSQL permanece como candidato para el despliegue multiusuario. La migración deberá separar la capa de acceso y revisar concurrencia, respaldos y operación.
 
+## Factura y confirmación de prueba
+
+El nuevo bloque permite ingresar texto sintético de una factura, revisar prestador, cuenta, total y vencimiento, y confirmar un pago simulado. No cobra dinero, no consulta deuda real y no genera una acreditación del prestador. La fecha y el importe se interpretan del texto aportado, cuya veracidad no está comprobada. La confirmación repetida de la misma factura conserva el mismo pago de prueba y el historial se filtra por usuario.
+
+`GET /api/ai/status` comprueba el servicio Ollama y sus modelos. Durante la verificación Ollama respondió con una lista vacía. Por eso el análisis efectivo usa reglas para el ejemplo de texto, y la interfaz lo informa expresamente. No se descargó ningún modelo ni se activó un servicio de pago.
+
+El adaptador está preparado para `OLLAMA_MODEL` o un proveedor remoto compatible con `chat/completions`, configurado con `AI_PROVIDER`, `AI_BASE_URL`, `AI_MODEL` y `AI_API_KEY` en el servidor. El archivo `.env.example` documenta esas opciones y no se carga automáticamente. Las credenciales nunca se entregan al navegador. Una configuración de nube deberá confirmar cuota gratuita y política de datos antes de activarse. Para esta prueba usar exclusivamente texto sintético.
+
+Una respuesta de IA debe ser JSON con cuatro campos respaldados por subcadenas literales del documento. El backend valida el total, la moneda y la fecha. La solicitud tiene tiempo máximo de 40 segundos y no reintenta automáticamente. Un fallo se informa sin presentar el resultado como inferencia exitosa. Los logs de análisis guardan modo y métricas disponibles, sin texto de factura ni credenciales.
+
+Pruebas de este bloque: build, lectura de ARS 12.500 en 1.250.000 centavos, confirmación simulada y reintento con el mismo identificador, historial de un pago, historial vacío en otra cuenta, rechazo de factura ajena con 404 y entrega HTTP 200 de HTML y JavaScript. La inferencia real sigue bloqueada hasta configurar un modelo local o una credencial y modelo remoto autorizados.
+
+El despliegue cloud sigue pendiente. Ollama en loopback no será accesible desde un servidor remoto. SQLite necesita disco persistente; un hosting efímero exige migrar la persistencia antes de publicarlo. Ningún repositorio remoto ni hosting fue creado en este bloque.
+
 ## Organización del código
 
 ```text

@@ -2,6 +2,7 @@
 * { box-sizing: border-box; }
 body { margin: 0; }
 button, input { font: inherit; }
+textarea { font: inherit; width: 100%; border: 1px solid #a9bdc6; color: #142b42; background: white; border-radius: 9px; padding: 12px 13px; resize: vertical; min-height: 170px; }
 button { cursor: pointer; }
 button:disabled { opacity: .6; cursor: wait; }
 a { color: #006b67; text-underline-offset: 3px; }
@@ -74,6 +75,20 @@ input::placeholder { color: #68818f; opacity: 1; }
 .history-list span { display: block; color: #536a7b; font-size: 12px; margin-top: 4px; }
 .history-list strong { overflow-wrap: anywhere; }
 footer { text-align: center; color: #637a88; font-size: 11px; padding: 35px 20px; }
+.payment-flow { margin-bottom: 42px; padding-bottom: 34px; border-bottom: 1px solid #d0dfe3; }
+.payment-heading { display: flex; align-items: center; justify-content: space-between; gap: 20px; margin: 0 0 18px; }
+.payment-heading h2 { margin-bottom: 6px; }
+.payment-heading .eyebrow { margin-bottom: 7px; }
+.payment-heading .badge { margin-bottom: 0; }
+.invoice-details { margin: 10px 0 18px; }
+.invoice-details > div { display: flex; justify-content: space-between; gap: 20px; padding: 12px 0; border-bottom: 1px solid #e0e8eb; }
+.invoice-details dt { color: #536a7b; font-size: 14px; }
+.invoice-details dd { margin: 0; font-weight: 600; text-align: right; overflow-wrap: anywhere; }
+.invoice-details .invoice-total { padding: 18px 0; }
+.invoice-total dd { font-size: 24px; color: #006b67; }
+.payment-success { background: #e8f4f1; color: #005c58; }
+.payment-success p { color: #005c58; margin: 8px 0; }
+@media (max-width: 780px) { .payment-heading { align-items: start; flex-direction: column; gap: 8px; } }
 @media (max-width: 780px) { .auth-layout, .dashboard { grid-template-columns: 1fr; gap: 25px; } .auth-layout { min-height: auto; } main { padding-top: 30px; } .intro { padding: 0; } .intro p { font-size: 16px; } .intro-note { margin-top: 22px; } .card { padding: 25px; } .result-panel { min-height: 300px; } }
 @media (max-width: 450px) { .site-header { padding: 17px 18px; min-height: 85px; } .brand { font-size: 16px; gap: 9px; } .brand-icon { width: 35px; height: 35px; font-size: 22px; } .brand small { font-size: 10px; } .site-header .quiet-button { padding: 8px; font-size: 11px; } main { padding: 26px 16px 15px; } .card { padding: 22px; border-radius: 15px; } .history-list li { align-items: stretch; flex-direction: column; gap: 12px; } .history-list .secondary-button { align-self: start; } .history-heading .quiet-button { font-size: 12px; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; scroll-behavior: auto !important; } }

@@ -4,6 +4,7 @@ import { promisify } from "node:util";
 import { DatabaseSync } from "node:sqlite";
 import { mkdir, readFile } from "node:fs/promises";
 import { resolve, extname } from "node:path";
+import { aiStatus, analyzeInvoice } from "./invoice.ts";
 
 const scrypt = promisify(scryptCallback);
 const port = Number(process.env.PORT || 4317);
@@ -25,6 +26,13 @@ db.exec(`
     created_at TEXT NOT NULL, information TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS consultations_owner ON consultations(user_id, created_at);
+  CREATE TABLE IF NOT EXISTS invoices (
+    id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), payload TEXT NOT NULL, created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS demo_payments (
+    id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), invoice_id TEXT UNIQUE NOT NULL REFERENCES invoices(id),
+    confirmation_key TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE(user_id, confirmation_key)
+  );
 `);
 
 const sourceUrl = "https://ayuda.movistar.com.ar/pregunta/quiero-dar-de-baja-el-servicio.html";
@@ -152,6 +160,38 @@ const server = createServer(async (request, response) => {
     if (path.startsWith("/api/")) {
       const user = currentUser(request);
       if (!user) return json(response, 401, { error: "Ingresá a tu cuenta para continuar." });
+      if (path === "/api/ai/status" && method === "GET") return json(response, 200, await aiStatus());
+      if (path === "/api/invoices/analyze" && method === "POST") {
+        const input = await body(request);
+        if (typeof input.text !== "string" || input.text.length < 20 || input.text.length > 8000) return json(response, 400, { error: "Ingresá entre 20 y 8000 caracteres de texto de una factura de prueba." });
+        let result;
+        try { result = await analyzeInvoice(input.text); }
+        catch (error) { return json(response, 422, { error: (error as Error).message }); }
+        const id = randomBytes(16).toString("hex");
+        db.prepare("INSERT INTO invoices VALUES (?, ?, ?, ?)").run(id, user.id, JSON.stringify(result.invoice), new Date().toISOString());
+        console.log(JSON.stringify({ event: "invoice_analysis", mode: result.invoice.analysis.mode, model: result.invoice.analysis.model, inputTokens: result.invoice.analysis.inputTokens, outputTokens: result.invoice.analysis.outputTokens, durationMs: result.invoice.analysis.durationMs }));
+        return json(response, 201, { ...result, invoice: { ...result.invoice, id } });
+      }
+      if (path === "/api/payments" && method === "GET") {
+        const rows = db.prepare("SELECT demo_payments.*, invoices.payload FROM demo_payments JOIN invoices ON invoices.id = demo_payments.invoice_id WHERE demo_payments.user_id = ? ORDER BY demo_payments.created_at DESC").all(user.id);
+        return json(response, 200, { items: rows.map(row => ({ id: row.id, invoiceId: row.invoice_id, provider: JSON.parse(String(row.payload)).provider, amountCents: JSON.parse(String(row.payload)).amountCents, currency: "ARS", status: "simulated", createdAt: row.created_at })) });
+      }
+      if (path === "/api/payments" && method === "POST") {
+        const input = await body(request);
+        if (typeof input.invoiceId !== "string" || typeof input.confirmationKey !== "string" || !/^[a-zA-Z0-9-]{16,80}$/.test(input.confirmationKey)) return json(response, 400, { error: "Revisá la factura antes de confirmar." });
+        const invoice = db.prepare("SELECT * FROM invoices WHERE id = ? AND user_id = ?").get(input.invoiceId, user.id);
+        if (!invoice) return json(response, 404, { error: "No encontramos esa factura en tu cuenta." });
+        const byKey = db.prepare("SELECT * FROM demo_payments WHERE user_id = ? AND confirmation_key = ?").get(user.id, input.confirmationKey);
+        if (byKey && byKey.invoice_id !== invoice.id) return json(response, 409, { error: "Esta confirmación corresponde a otra factura." });
+        let payment = db.prepare("SELECT * FROM demo_payments WHERE invoice_id = ? AND user_id = ?").get(invoice.id, user.id);
+        if (!payment) {
+          const id = randomBytes(16).toString("hex");
+          db.prepare("INSERT INTO demo_payments VALUES (?, ?, ?, ?, ?)").run(id, user.id, invoice.id, input.confirmationKey, new Date().toISOString());
+          payment = db.prepare("SELECT * FROM demo_payments WHERE id = ?").get(id)!;
+        }
+        const payload = JSON.parse(String(invoice.payload));
+        return json(response, 200, { payment: { id: payment.id, invoiceId: invoice.id, provider: payload.provider, amountCents: payload.amountCents, currency: "ARS", status: "simulated", createdAt: payment.created_at } });
+      }
       if (path === "/api/auth/me" && method === "GET") return json(response, 200, { user });
       if (path === "/api/history" && method === "GET") {
         const rows = db.prepare("SELECT * FROM consultations WHERE user_id = ? ORDER BY created_at DESC LIMIT 100").all(user.id);

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
+import PaymentFlow from './PaymentFlow';
 
 interface User { id: string; email: string }
 interface Consultation {
@@ -151,6 +152,7 @@ export default function App() {
         </section>
       </div> : <>
         <section className="page-intro"><span className="eyebrow">TU ESPACIO</span><h1>¿Qué servicio querés gestionar?</h1><p>Elegí el servicio y consultá la información pública del prestador.</p></section>
+        <PaymentFlow />
         <div className="dashboard"><section className="card" aria-labelledby="consult-title"><span className="section-number">01 / CONSULTAR</span><h2 id="consult-title">Prepará tu gestión</h2><form onSubmit={event => void consult(event)}>
           <label htmlFor="category">Tipo de servicio</label><div className="search-field"><span aria-hidden="true">⌕</span><input id="category" list="categories" required value={category} onChange={event => setCategory(event.target.value)} placeholder="Buscar servicio" /></div><datalist id="categories"><option value="Telefonía móvil" /></datalist>
           <label htmlFor="company">Compañía</label><div className="search-field"><span aria-hidden="true">⌕</span><input id="company" list="companies" required value={company} onChange={event => setCompany(event.target.value)} placeholder="Buscar compañía" /></div><datalist id="companies"><option value="Movistar" /></datalist>
