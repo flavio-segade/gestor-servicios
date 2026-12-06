@@ -2,7 +2,29 @@
 
 Proyecto de la segunda entrega del trabajo práctico de Inteligencia Artificial para Programadores. La aplicación permitirá consultar y gestionar servicios desde una interfaz sencilla. El primer recorrido de desarrollo será preparar y seguir una solicitud de baja de una línea móvil de Movistar.
 
-Esta carpeta contiene la organización inicial del código y las decisiones que guiarán su implementación. Todavía no contiene una aplicación ejecutable. El canal para tramitar bajas de Movistar desde una aplicación externa sigue pendiente de verificación.
+El piloto local ya permite crear una cuenta, ingresar, indicar una referencia de línea, consultar la ayuda pública oficial de Movistar y recuperar esa consulta desde un historial privado. El canal para tramitar bajas de Movistar desde una aplicación externa sigue pendiente de verificación.
+
+## Ejecutar el piloto local
+
+Requiere Node.js 24 o posterior. En una instalación nueva, ejecutar `npm install`. El archivo `package-lock.json` fija las dependencias utilizadas. En este equipo, `scripts/start-local.ps1` selecciona el runtime Node 24 disponible, comprueba TypeScript, compila la web e inicia el servidor. También se puede usar `npm run build` y `npm start` con Node 24 en el PATH.
+
+Abrir `http://127.0.0.1:4317`. Crear una cuenta con correo y una contraseña de al menos diez caracteres. En este piloto el correo funciona como identificador local, sin verificación por correo. Elegir Telefonía móvil, Movistar y una referencia de línea. Se puede usar un alias de prueba. La consulta envía al prestador una petición pública fija a su página de ayuda. La referencia de línea permanece en la base local.
+
+El servidor escucha solo en loopback. Guarda usuarios, sesiones y consultas en `.local-data/gestor.sqlite`, excluido de Git. La contraseña se deriva con scrypt y un salt aleatorio. La sesión usa una cookie HttpOnly y SameSite Strict. El backend verifica el origen de solicitudes POST, aplica límites de frecuencia y filtra el historial por usuario. La cookie local usa HTTP y deberá usar HTTPS con Secure antes de un despliegue público.
+
+## Qué se comprobó
+
+- TypeScript y build de producción de Vite completados.
+- Registro de usuario y consulta autenticada devuelven HTTP 201.
+- La consulta a la fuente pública de Movistar devolvió información verificable durante la prueba.
+- El historial conserva la consulta del usuario y otra cuenta obtiene su historial vacío.
+- Una contraseña incorrecta devuelve HTTP 401.
+
+Esta ejecución registra una consulta de información. La app no consulta la cuenta de Movistar, no verifica una factura ni envía una baja. La información se extrae con reglas determinísticas de una fuente fija y permitida. La inferencia con un LLM, la lectura de foto/PDF y la ejecución de trámites siguen pendientes. Si la fuente deja de responder o cambia, el resultado queda marcado como no disponible.
+
+## Decisión de persistencia del piloto
+
+SQLite permite ejecutar el piloto hoy sin instalar un servidor de base de datos adicional. Usa consultas parametrizadas, restricciones y persistencia en disco. PostgreSQL permanece como candidato para el despliegue multiusuario. La migración deberá separar la capa de acceso y revisar concurrencia, respaldos y operación.
 
 ## Organización del código
 
@@ -26,7 +48,7 @@ La documentación que explica el código pertenece a este proyecto. Los informes
 | --- | --- | --- |
 | Frontend | React y TypeScript | Componentes reutilizables para formularios y estados de gestiones. Comprobar navegación por teclado, foco, lectura de pantalla y uso desde celular. |
 | Backend | Node.js y TypeScript | Un mismo lenguaje facilita compartir contratos con el frontend. Backend modular con responsabilidades de acceso, servicios, gestiones e integraciones. Validar entradas y respuestas externas durante la ejecución. |
-| Datos | PostgreSQL | Relacionar usuarios, servicios y solicitudes, controlar unicidad y actualizar estados en transacciones. Verificar el aislamiento entre usuarios. |
+| Datos | SQLite local; PostgreSQL para evaluar en despliegue | El piloto persiste usuarios, sesiones y consultas sin un servicio adicional. La producción requiere revisar operación, concurrencia y respaldo. |
 | Seguridad | Controles en frontend, backend y despliegue | El backend autoriza cada operación, valida entradas y mantiene secretos fuera del navegador. Elegir el proveedor de identidad antes de implementar el acceso. |
 | IA | Adaptador reemplazable | Interpretación de información de servicios y lectura asistida de foto o PDF. Evaluar modelo local disponible y proveedor remoto con la misma tarea. Los resultados requieren validación. |
 | Hosting | Pendiente de confirmar | Render es candidato del diseño previo. La elección depende del presupuesto, la base de datos y las exigencias del canal externo. |
@@ -86,4 +108,4 @@ Los commits reflejarán trabajo realizado y comprobado. Publicar el repositorio 
 - La app solo muestra enviada o confirmada con evidencia correspondiente del canal.
 - Los logs excluyen documentos, credenciales e identificadores personales completos.
 
-La inicialización no incluye instalación de dependencias, selección de versiones, ejecución de pruebas ni integración externa. Esas decisiones se concretarán al configurar el primer módulo ejecutable.
+Los datos y las consultas de prueba están excluidos de Git. El repositorio local conserva hitos de desarrollo reales y todavía no tiene publicación remota. Antes de publicar deberán completarse las pruebas de interfaz con usuarios, recuperación de cuenta, HTTPS y los controles operativos del despliegue.
