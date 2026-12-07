@@ -7,6 +7,8 @@ import { aiStatus, analyzeInvoice } from "./invoice.ts";
 import { database as db, databaseMode } from "./database.ts";
 import { readInvoiceImage, validateReview } from "./image-invoice.ts";
 import { recoveryEmailConfigured, sendRecoveryEmail, resetPassword } from "./recovery.ts";
+import { getVerificationPolicy, verifyEmail, sendVerificationEmail, verificationEmailConfigured } from "./verification.ts";
+import { handleServiceActions } from "./service-actions.ts";
 
 const scrypt = promisify(scryptCallback);
 const port = Number(process.env.PORT || 4317);
@@ -16,7 +18,7 @@ if (production && !origin.startsWith("https://")) throw new Error("A public HTTP
 const cookieFlags = `HttpOnly; SameSite=Strict; Path=/${production ? "; Secure" : ""}`;
 
 const sourceUrl = "https://ayuda.movistar.com.ar/pregunta/quiero-dar-de-baja-el-servicio.html";
-const sessions = db.prepare("SELECT users.id, users.email FROM sessions JOIN users ON users.id = sessions.user_id WHERE token_hash = ? AND expires_at > ?");
+const sessions = db.prepare("SELECT users.id, users.email, users.email_verified_at, users.registration_version FROM sessions JOIN users ON users.id = sessions.user_id WHERE token_hash = ? AND expires_at > ?");
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
 const limits = new Map<string, { count: number; until: number }>();
 const recoveryLimits = new Map<string, { count: number; until: number }>();
@@ -31,7 +33,7 @@ async function body(request: IncomingMessage): Promise<Record<string, unknown>> 
   let content = "";
   for await (const chunk of request) {
     content += chunk.toString();
-    const maximum = request.url === "/api/invoices/image" ? 6 * 1024 * 1024 : 16_384;
+    const maximum = ["/api/invoices/image", "/api/documents/read"].includes(request.url || "") ? 6 * 1024 * 1024 : 16_384;
     if (Buffer.byteLength(content) > maximum) throw new Error("La solicitud es demasiado grande.");
   }
   const value = JSON.parse(content);
@@ -41,13 +43,15 @@ async function body(request: IncomingMessage): Promise<Record<string, unknown>> 
 
 async function currentUser(request: IncomingMessage) {
   const token = request.headers.cookie?.split("; ").find(value => value.startsWith("session="))?.slice(8);
-  return token ? await sessions.get(digest(token), Date.now()) as { id: string; email: string } | undefined : undefined;
+  const user = token ? await sessions.get(digest(token), Date.now()) : undefined;
+  if (!user) return undefined;
+  const policy = getVerificationPolicy(user);
+  return policy.canAuthenticate ? { id: String(user.id), email: String(user.email), ...policy } : undefined;
 }
 
-async function startSession(response: ServerResponse, userId: string, account?: { email: string; hash: string; salt: string }) {
+async function startSession(response: ServerResponse, userId: string) {
   const token = randomBytes(32).toString("hex");
   await db.transaction(async client => {
-    if (account) await client.run("INSERT INTO users VALUES (?, ?, ?, ?)", [userId, account.email, account.hash, account.salt]);
     await client.run("DELETE FROM sessions WHERE expires_at <= ?", [Date.now()]);
     await client.run("INSERT INTO sessions VALUES (?, ?, ?)", [digest(token), userId, Date.now() + 12 * 60 * 60 * 1000]);
   });
@@ -150,6 +154,23 @@ const server = createServer(async (request, response) => {
       response.setHeader("Set-Cookie", `session=; ${cookieFlags}; Max-Age=0`);
       return json(response, 200, { message: "Tu contraseña cambió. Ingresá con la nueva contraseña." });
     }
+    if (path === "/api/auth/verification/request" && method === "POST") {
+      const input = await body(request);
+      const email = typeof input.email === "string" ? input.email.trim().toLowerCase() : "";
+      const configured = verificationEmailConfigured();
+      const key = `verification:${digest(email)}`;
+      const previous = recoveryLimits.get(key);
+      const limit = previous && previous.until > Date.now() ? previous : { count: 0, until: Date.now() + 15 * 60 * 1000 };
+      limit.count += 1; recoveryLimits.set(key, limit);
+      if (configured && limit.count <= 3 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email.length <= 254) void sendVerificationEmail(email, origin).catch(() => console.error(JSON.stringify({ event: "verification_delivery_failed" })));
+      return json(response, 200, { deliveryConfigured: configured, localVerification: !production && databaseMode === "sqlite", message: configured ? "Si la cuenta requiere verificación y el envío está disponible, recibirás un enlace para verificarla." : "El correo no está configurado. No se envió ningún mensaje. Usá la verificación local o contactá al administrador." });
+    }
+    if (path === "/api/auth/verify" && method === "POST") {
+      const input = await body(request);
+      try { await verifyEmail(input.token); }
+      catch (error) { return json(response, 422, { error: (error as Error).message }); }
+      return json(response, 200, { message: "Correo verificado. Ya podés ingresar a tu cuenta." });
+    }
     if (["/api/auth/register", "/api/auth/login"].includes(path) && method === "POST") {
       const input = await body(request);
       const email = typeof input.email === "string" ? input.email.trim().toLowerCase() : "";
@@ -159,15 +180,19 @@ const server = createServer(async (request, response) => {
         const salt = randomBytes(16).toString("hex");
         const hash = await scrypt(password, salt, 64) as Buffer;
         const id = randomBytes(16).toString("hex");
-        try { await startSession(response, id, { email, hash: hash.toString("hex"), salt }); }
+        try { await db.prepare("INSERT INTO users (id, email, password_hash, salt, registration_version) VALUES (?, ?, ?, ?, 2)").run(id, email, hash.toString("hex"), salt); }
         catch { return json(response, 409, { error: "No se pudo crear la cuenta. Si ya la registraste, elegí Ingresar." }); }
-        return json(response, 201, { user: { id, email } });
+        const configured = verificationEmailConfigured();
+        if (configured) void sendVerificationEmail(email, origin).catch(() => console.error(JSON.stringify({ event: "verification_delivery_failed" })));
+        return json(response, 201, { verificationRequired: true, deliveryConfigured: configured, localVerification: !production && databaseMode === "sqlite", message: configured ? "Cuenta creada. Verificá tu correo antes de ingresar. El envío depende del proveedor configurado." : "Cuenta creada pendiente de verificar. El correo no está configurado; no se envió ningún mensaje. Usá el procedimiento local de verificación." });
       }
       const user = await db.prepare("SELECT * FROM users WHERE email = ?").get(email);
       const candidate = await scrypt(password, String(user?.salt || "missing-user-salt"), 64) as Buffer;
       if (!user || !timingSafeEqual(candidate, Buffer.from(String(user.password_hash), "hex"))) return json(response, 401, { error: "El correo o la contraseña no coinciden." });
+      const policy = getVerificationPolicy(user);
+      if (!policy.canAuthenticate) return json(response, 403, { code: "EMAIL_UNVERIFIED", emailVerificationRequired: true, error: "Verificá el correo de tu cuenta antes de ingresar." });
       await startSession(response, String(user.id));
-      return json(response, 200, { user: { id: user.id, email: user.email } });
+      return json(response, 200, { user: { id: user.id, email: user.email, ...policy } });
     }
     if (path === "/api/auth/logout" && method === "POST") {
       const token = request.headers.cookie?.split("; ").find(value => value.startsWith("session="))?.slice(8);
@@ -178,6 +203,11 @@ const server = createServer(async (request, response) => {
     if (path.startsWith("/api/")) {
       const user = await currentUser(request);
       if (!user) return json(response, 401, { error: "Ingresá a tu cuenta para continuar." });
+      if (["/api/catalog", "/api/documents/read", "/api/actions/review", "/api/actions/history", "/api/actions"].includes(path) || /^\/api\/receipts\//.test(path)) {
+        const input = method === "POST" ? await body(request) : {};
+        const result = await handleServiceActions(path, method, user, input);
+        if (result) return json(response, result.status, result.body);
+      }
       if (path === "/api/invoices/image" && method === "POST") {
         const input = await body(request);
         let result;

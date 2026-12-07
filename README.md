@@ -112,7 +112,7 @@ La IA escribe el código, las pruebas y la configuración. El equipo revisa los 
 5. Conectar un canal autorizado si se verifica su disponibilidad. Documentar el alcance aceptado por la cátedra.
 6. Desplegar, probar con un usuario real y recoger capturas, métricas y logs sanitizados para la segunda entrega.
 
-Los commits reflejarán trabajo realizado y comprobado. Publicar el repositorio requerirá revisar secretos y datos personales antes de subirlo. Esta inicialización no crea un repositorio Git ni publica servicios.
+Los commits reflejarán trabajo realizado y comprobado. Publicar el repositorio requerirá revisar secretos y datos personales antes de subirlo. El código y los commits progresivos están publicados en GitHub. El despliegue de la aplicación sigue pendiente.
 
 ## Verificación del primer hito funcional
 
@@ -124,13 +124,13 @@ Los commits reflejarán trabajo realizado y comprobado. Publicar el repositorio 
 - La app solo muestra enviada o confirmada con evidencia correspondiente del canal.
 - Los logs excluyen documentos, credenciales e identificadores personales completos.
 
-Los datos y las consultas de prueba están excluidos de Git. El repositorio local conserva hitos de desarrollo reales y todavía no tiene publicación remota. Antes de publicar deberán completarse las pruebas de interfaz con usuarios, recuperación de cuenta, HTTPS y los controles operativos del despliegue.
+Los datos y las consultas de prueba están excluidos de Git. El repositorio conserva hitos reales de desarrollo y tiene publicación remota en GitHub. Antes de publicar deberán completarse las pruebas de interfaz con usuarios, recuperación de cuenta, HTTPS y los controles operativos del despliegue.
 
 ## Imagen, OCR y simulador
 
 La imagen se valida por MIME, firma decodificable, tamaño máximo de 4 MB y 12 megapíxeles. Sharp vuelve a codificarla sin metadatos antes de enviarla al worker OCR local. Solo se permite un OCR simultáneo, con timeout de reconocimiento de 30 segundos. Los buffers se limpian y el worker se termina al finalizar o fallar. El archivo original no se escribe en disco ni se incluye en logs.
 
-El OCR devuelve texto real y propone campos con evidencia. Los campos que no reconoce quedan vacíos. La persona debe revisar y guardar los datos antes de confirmar. Si la lectura falla o el lector está ocupado, la interfaz comunica el motivo y ofrece carga manual explícita. PDF sigue pendiente. La referencia de prueba se puede descargar en `/factura-ejemplo.png`; el SVG de origen está en `tests/fixtures/invoice.svg`.
+El OCR devuelve texto real y propone campos con evidencia. Los campos que no reconoce quedan vacíos. La persona debe revisar y guardar los datos antes de confirmar. Si la lectura falla o el lector está ocupado, la interfaz comunica el motivo y ofrece carga manual explícita. El recorrido por pasos también admite PDF de hasta tres páginas y DOCX sin macros. La referencia de prueba se puede descargar en `/factura-ejemplo.png`; el SVG de origen está en `tests/fixtures/invoice.svg`.
 
 El simulador admite medio ficticio billetera o débito y escenarios aprobada, rechazada por fondos insuficientes o pendiente por falta de confirmación. Guarda factura revisada, intento, estado y motivo. Una misma factura conserva un solo intento; cambiar medio o escenario después de confirmar devuelve conflicto. El historial permite consultar el resultado incierto sin reenviar. Ningún escenario representa una acreditación financiera real.
 
@@ -145,3 +145,16 @@ En esta computadora, desde PowerShell en la raíz del proyecto, ejecutá ` .\scr
 Los tokens contienen 32 bytes aleatorios, se guardan como hash y vencen a los 15 minutos. Un enlace nuevo invalida los anteriores para esa cuenta. Al cambiar la contraseña se consumen todos sus enlaces y se revocan todas sus sesiones, conservando facturas e historial. Las pruebas cubren expiración, reuso, concurrencia y aislamiento de otra cuenta.
 
 Para habilitar recuperación por correo, configurar en servidor `RESEND_API_KEY` y `RECOVERY_FROM_EMAIL` con un remitente autorizado. Esa entrega no se probó ni se activó en este bloque. La API mantiene respuesta genérica y límites de frecuencia; nunca devuelve el enlace ni el token. El enlace lleva el secreto en el fragmento del navegador, que la interfaz retira antes de consultar la API.
+
+
+## Recorrido por pasos y comprobantes
+
+Después de ingresar, la aplicación permite elegir Pago, Baja o Planes y consultar el historial. A continuación se elige Agua, Luz, Gas, Telefonía móvil, Internet u Otros servicios, y una empresa compatible o una empresa ingresada a mano. La empresa elegida queda en solo lectura en el formulario.
+
+Los adjuntos admitidos son JPG, PNG, PDF y DOCX, hasta 4 MB. Los PDF tienen un máximo de tres páginas y pueden contener texto o imágenes que se leen con OCR local. Los DOC binarios antiguos deben convertirse a PDF o DOCX. El texto se extrae localmente y los campos reconocidos son propuestas corregibles. Los campos no reconocidos se completan manualmente. Una discrepancia explícita entre la empresa del documento y la seleccionada requiere revisar la selección.
+
+Cada gestión tiene revisión, confirmación, resultado, historial y constancia privada. La constancia se puede imprimir o guardar como PDF desde el navegador. El envío por correo requiere una cuenta verificada y transporte configurado. No se aceptan destinatarios arbitrarios. Las gestiones siguen perteneciendo a un entorno de prueba sin ejecución ante los prestadores. Los controles del escenario están agrupados en opciones de prueba y el comprobante conserva su identificación.
+
+Las cuentas nuevas requieren verificar su correo; las anteriores conservan su acceso con verificación pendiente. Sin configurar Brevo o Resend, la aplicación no envía mensajes y ofrece un procedimiento administrativo local. Para Brevo usar MAIL_PROVIDER, BREVO_API_KEY y MAIL_FROM_EMAIL en el servidor. Ver docs/authentication.md. Nunca pegar claves ni enlaces privados en el chat ni versionarlos.
+
+Verificaciones reproducibles: ejecutar el compilador de TypeScript y Vite; scripts/verification-test.mjs valida tokens y el contrato de correo sin envíos reales; scripts/smoke-test.mjs prueba registro y verificación, recuperación, adjuntos, las tres acciones, aislamiento de comprobantes, historial anterior y escenarios del pago. La conexión PostgreSQL real, el envío de correo real y el despliegue remoto necesitan configuración y pruebas posteriores.

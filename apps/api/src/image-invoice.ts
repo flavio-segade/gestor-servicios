@@ -6,7 +6,7 @@ export type ReviewFields = { provider: string; accountReference: string; amountT
 const emptyFields = (): ReviewFields => ({ provider: "", accountReference: "", amountText: "", currency: "ARS", dueDate: "" });
 let readingImage = false;
 
-function proposedFields(text: string): ReviewFields {
+export function proposedFields(text: string): ReviewFields {
   return {
     provider: text.match(/^\s*Prestador\s*:\s*(.+)$/im)?.[1]?.trim() || "",
     accountReference: text.match(/^\s*Cuenta\s*:\s*(.+)$/im)?.[1]?.trim() || "",

@@ -14,6 +14,8 @@ const child = spawn(process.execPath, ["--experimental-strip-types", "apps/api/s
 });
 let output = "";
 let recoveryDatabase;
+let issueVerificationToken;
+let verifyEmail;
 child.stdout.on("data", chunk => { output += chunk.toString(); });
 child.stderr.on("data", () => {});
 
@@ -32,13 +34,24 @@ try {
     await new Promise(resolve => setTimeout(resolve, 100));
   }
   assert.equal((await request("/api/health")).body.database, "sqlite");
+  process.env.NODE_ENV = "test";
+  process.env.DATABASE_URL = "";
+  process.env.DATA_DIRECTORY = directory;
+  recoveryDatabase = (await import("../apps/api/src/database.ts")).database;
+  ({ issueVerificationToken, verifyEmail } = await import("../apps/api/src/verification.ts"));
   assert.equal((await request("/api/payments")).status, 401);
   const account = { email: "regression@example.test", password: "Prueba-segura-2026" };
   const registered = await request("/api/auth/register", account);
   assert.equal(registered.status, 201);
+  assert.equal(registered.body.verificationRequired, true);
+  assert.equal(registered.body.deliveryConfigured, false);
+  assert.equal((await request("/api/auth/login", account)).status, 403);
+  const verification = await issueVerificationToken(account.email);
+  await verifyEmail(verification.token);
   assert.equal((await request("/api/auth/register", account)).status, 409);
   const logged = await request("/api/auth/login", account);
   assert.equal(logged.status, 200);
+  registered.cookie = (await request("/api/auth/login", account)).cookie;
   const cookie = logged.cookie;
   const analyzed = await request("/api/invoices/analyze", { text: "Prestador: Edenor\nCuenta: DEMO-001\nTotal: ARS 12500,00\nVencimiento: 2026-12-10" }, cookie);
   assert.equal(analyzed.status, 201);
@@ -48,6 +61,9 @@ try {
   assert.equal(new Set(payments.map(item => item.body.payment.id)).size, 1);
   assert.equal((await request("/api/payments", undefined, cookie)).body.items.length, 1);
   const other = await request("/api/auth/register", { ...account, email: "other@example.test" });
+  const otherVerification = await issueVerificationToken("other@example.test");
+  await verifyEmail(otherVerification.token);
+  other.cookie = (await request("/api/auth/login", { ...account, email: "other@example.test" })).cookie;
   assert.equal((await request("/api/payments", undefined, other.cookie)).body.items.length, 0);
   assert.equal((await request("/api/payments", payload, other.cookie)).status, 404);
   assert.equal((await request("/api/invoices/image", { dataUrl: "data:image/png;base64,ZmFrZQ==" }, cookie)).status, 422);
@@ -82,6 +98,55 @@ try {
   const finalHistory = await request("/api/payments", undefined, cookie);
   assert.equal(finalHistory.body.items.length, 4);
   assert.ok(finalHistory.body.items.every(item => typeof item.reason === "string" && item.reason.length > 10));
+  const catalog = await request("/api/catalog", undefined, cookie);
+  assert.equal(catalog.status, 200);
+  assert.equal(catalog.body.services.length, 6);
+  assert.equal(catalog.body.actions.length, 3);
+  const selection = { action: "payment", service: "electricity", companyId: "edenor" };
+  const documentFields = image.body.fields;
+  for (const [file, mime] of [
+    ["tests/fixtures/invoice-text.pdf", "application/pdf"],
+    ["tests/fixtures/invoice-scanned.pdf", "application/pdf"],
+    ["tests/fixtures/invoice.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+  ]) {
+    const bytes = await readFile(file);
+    const document = await request("/api/documents/read", { selection, dataUrl: `data:${mime};base64,${bytes.toString("base64")}` }, cookie);
+    assert.equal(document.status, 201, JSON.stringify(document.body));
+    assert.equal(document.body.fields.provider, "Edenor");
+    assert.equal(document.body.fields.amountText, "12500,00");
+  }
+  const mismatch = await request("/api/actions/review", { selection, fields: { ...documentFields, provider: "Movistar" } }, cookie);
+  assert.equal(mismatch.status, 422);
+  const actionIds = [];
+  for (const action of ["payment", "cancellation", "plans"]) {
+    const selected = { ...selection, action };
+    const review = await request("/api/actions/review", { selection: selected, fields: documentFields }, cookie);
+    assert.equal(review.status, 200, JSON.stringify(review.body));
+    const data = { invoiceId: review.body.invoice.id, confirmationKey: `wizard-${action}-confirmation`, scenario: "success", paymentMethod: "demo-wallet" };
+    const completed = await request("/api/actions", data, cookie);
+    assert.equal(completed.status, 200, JSON.stringify(completed.body));
+    assert.equal((await request("/api/actions", data, cookie)).body.action.id, completed.body.action.id);
+    actionIds.push(completed.body.action.id);
+    const receipt = await request(`/api/receipts/${completed.body.action.id}`, undefined, cookie);
+    assert.equal(receipt.status, 200);
+    assert.ok(receipt.body.receipt.disclaimer.includes("Sin validez"));
+    assert.equal((await request(`/api/receipts/${completed.body.action.id}`, undefined, other.cookie)).status, 404);
+    const mail = await request(`/api/receipts/${completed.body.action.id}/email`, {}, cookie);
+    assert.equal(mail.status, 200);
+    assert.equal(mail.body.deliveryConfigured, false);
+  }
+  const history = await request("/api/actions/history", undefined, cookie);
+  assert.equal(history.status, 200);
+  assert.ok(actionIds.every(id => history.body.items.some(item => item.id === id)));
+  assert.equal(history.body.items.filter(item => item.legacy).length, 4);
+  assert.equal((await request("/api/actions/history", undefined, other.cookie)).body.items.length, 0);
+  for (const [scenario, status] of [["declined", "rejected"], ["timeout", "pending"]]) {
+    const review = await request("/api/actions/review", { selection, fields: documentFields }, cookie);
+    const result = await request("/api/actions", { invoiceId: review.body.invoice.id, confirmationKey: `wizard-outcome-${scenario}`, scenario }, cookie);
+    assert.equal(result.status, 200);
+    assert.equal(result.body.action.status, status);
+    assert.ok(result.body.action.reason.length > 10);
+  }
   const recoveryKnown = await request("/api/auth/recovery", { email: account.email });
   const recoveryUnknown = await request("/api/auth/recovery", { email: "unknown@example.test" });
   assert.equal(recoveryKnown.status, 200);
@@ -111,7 +176,7 @@ try {
   assert.equal((await request("/api/auth/logout", {}, cookie, "https://other.example")).status, 403);
   assert.equal((await request("/api/auth/logout", {}, cookie)).status, 200);
   assert.equal((await request("/api/auth/me", undefined, cookie)).status, 401);
-  console.log(JSON.stringify({ result: "passed", database: "sqlite", concurrentConfirmations: 10, uniquePayments: 1, accountIsolation: true, csrf: true, logoutRevokesSession: true, imageOcr: true, scenarios: ["success", "declined", "timeout"], persistedAttempts: 4, passwordRecovery: { genericResponse: true, expiredRejected: true, supersededRejected: true, concurrentUseOnce: true, replayRejected: true, sessionsRevoked: true, otherAccountUnaffected: true } }));
+  console.log(JSON.stringify({ result: "passed", database: "sqlite", concurrentConfirmations: 10, uniquePayments: 1, accountIsolation: true, csrf: true, logoutRevokesSession: true, imageOcr: true, scenarios: ["success", "declined", "timeout"], persistedAttempts: 4, wizard: { categories: 6, actions: 3, formats: ["png", "pdf-text", "pdf-scanned", "docx"], providerMismatchRejected: true, privateReceipts: true, legacyHistoryPreserved: true, disabledMailHonest: true }, passwordRecovery: { genericResponse: true, expiredRejected: true, supersededRejected: true, concurrentUseOnce: true, replayRejected: true, sessionsRevoked: true, otherAccountUnaffected: true } }));
 } finally {
   if (recoveryDatabase) await recoveryDatabase.close();
   child.kill("SIGTERM");

@@ -6,7 +6,28 @@ const scrypt = promisify(scryptCallback);
 const tokenHash = (value: string) => createHash("sha256").update(value).digest("hex");
 const invalidTokenMessage = "El enlace no es válido o venció. Solicitá uno nuevo.";
 
-export const recoveryEmailConfigured = () => Boolean(process.env.RESEND_API_KEY && process.env.RECOVERY_FROM_EMAIL);
+export const recoveryEmailConfigured = () => process.env.MAIL_PROVIDER === "brevo"
+  ? Boolean(process.env.BREVO_API_KEY && process.env.MAIL_FROM_EMAIL)
+  : Boolean(process.env.RESEND_API_KEY && process.env.RECOVERY_FROM_EMAIL);
+
+/** Internal transport. HTTP handlers choose the authenticated account as recipient. */
+export async function sendAccountEmail(to: string, subject: string, text: string): Promise<void> {
+  if (!recoveryEmailConfigured()) throw new Error("Email delivery is not configured");
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) throw new Error("Invalid recipient");
+  const brevo = process.env.MAIL_PROVIDER === "brevo";
+  const url = brevo ? "https://api.brevo.com/v3/smtp/email" : "https://api.resend.com/emails";
+  const headers: Record<string, string> = brevo
+    ? { "api-key": process.env.BREVO_API_KEY!, "Content-Type": "application/json" }
+    : { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, "Content-Type": "application/json" };
+  const body = brevo
+    ? { sender: { email: process.env.MAIL_FROM_EMAIL, name: process.env.MAIL_FROM_NAME || "Gestor de servicios" }, to: [{ email: to }], subject, textContent: text }
+    : { from: process.env.RECOVERY_FROM_EMAIL, to: [to], subject, text };
+  const response = await fetch(url, {
+    method: "POST", signal: AbortSignal.timeout(10_000),
+    headers, body: JSON.stringify(body),
+  });
+  if (!response.ok) throw new Error("Email delivery unavailable");
+}
 
 export async function issueRecoveryToken(email: string) {
   const token = randomBytes(32).toString("hex");
@@ -23,16 +44,12 @@ export async function issueRecoveryToken(email: string) {
 }
 
 export async function sendRecoveryEmail(email: string, origin: string) {
+  if (!recoveryEmailConfigured()) return false;
   const issued = await issueRecoveryToken(email);
   if (!issued) return;
   const link = `${origin}/#reset=${issued.token}`;
   try {
-    const response = await fetch("https://api.resend.com/emails", {
-      method: "POST", signal: AbortSignal.timeout(10_000),
-      headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ from: process.env.RECOVERY_FROM_EMAIL, to: [email], subject: "Recuperá tu cuenta de Gestor de servicios", text: `Usá este enlace para elegir una contraseña nueva. Vence en 15 minutos y solo se puede usar una vez. Si no pediste el cambio, ignorá este mensaje.\n\n${link}` }),
-    });
-    if (!response.ok) throw new Error("delivery failed");
+    await sendAccountEmail(email, "Recuperá tu cuenta de Gestor de servicios", `Usá este enlace para elegir una contraseña nueva. Vence en 15 minutos y solo se puede usar una vez. Si no pediste el cambio, ignorá este mensaje.\n\n${link}`);
   } catch {
     await db.prepare("DELETE FROM password_resets WHERE token_hash = ?").run(tokenHash(issued.token));
     console.error(JSON.stringify({ event: "password_recovery_delivery_failed" }));
