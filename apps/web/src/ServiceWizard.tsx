@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
+import { apiRequest as api } from './api';
 
 type ActionKind = 'payment' | 'cancellation' | 'plans';
 interface Company { id: string; label: string }
@@ -15,12 +16,6 @@ const actionLabels = { payment: 'Pagar factura', cancellation: 'Dar de baja', pl
 const stepLabels = ['Gestión', 'Servicio', 'Empresa', 'Datos', 'Revisión', 'Resultado'];
 const blankFields: Fields = { provider: '', accountReference: '', amountText: '', currency: 'ARS', dueDate: '' };
 
-async function api<T>(path: string, data?: unknown): Promise<T> {
-  const response = await fetch(`/api${path}`, { credentials: 'same-origin', ...(data === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }) });
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.error || 'No pudimos completar este paso. Intentá otra vez.');
-  return result;
-}
 function money(value: number) { return new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' }).format(value / 100); }
 function dateLabel(value: string) { return new Date(value).toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short' }); }
 function stateLabel(item: ActionRecord) { return item.status === 'information' ? 'Información consultada' : item.status === 'rejected' ? 'No se pudo completar' : item.status === 'pending' ? 'Confirmación pendiente' : 'Gestión preparada'; }

@@ -37,15 +37,18 @@ export async function readInvoiceImage(dataUrl: unknown) {
   }
   readingImage = true;
   let worker: Worker | undefined;
+  let initialization: Promise<Worker> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    worker = await createWorker("spa", 1, {
+    const deadline = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("timeout")), 30_000); });
+    initialization = createWorker("spa", 1, {
       langPath: resolve("node_modules/@tesseract.js-data/spa/4.0.0"),
       cacheMethod: "none", gzip: true, errorHandler: () => {},
     });
+    worker = await Promise.race([initialization, deadline]);
     const result = await Promise.race([
       worker.recognize(sanitized),
-      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("timeout")), 30_000); }),
+      deadline,
     ]);
     const text = result.data.text.slice(0, 8000).trim();
     if (!text) return { text: "", fields: emptyFields(), reading: { mode: "manual", message: "No encontramos texto legible. Revisá la foto o completá los datos manualmente." } };
@@ -54,9 +57,14 @@ export async function readInvoiceImage(dataUrl: unknown) {
     return { text: "", fields: emptyFields(), reading: { mode: "manual", message: "El lector no pudo procesar la imagen a tiempo. Los datos se pueden completar manualmente." } };
   } finally {
     if (timer) clearTimeout(timer);
-    if (worker) await worker.terminate().catch(() => {});
+    if (worker) {
+      await worker.terminate().catch(() => {});
+      readingImage = false;
+    } else if (initialization) {
+      // Keep the slot occupied until late initialization finishes, preventing worker accumulation.
+      void initialization.then(lateWorker => lateWorker.terminate()).catch(() => {}).finally(() => { readingImage = false; });
+    } else readingImage = false;
     sanitized.fill(0);
-    readingImage = false;
   }
 }
 

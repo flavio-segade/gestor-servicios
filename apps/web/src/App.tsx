@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import ServiceWizard from './ServiceWizard';
+import { apiRequest as request, ApiError } from './api';
 
 const initialLink = (() => {
   const params = new URLSearchParams(window.location.hash.slice(1));
@@ -13,16 +14,6 @@ const initialLink = (() => {
 type AuthMode = 'login' | 'register' | 'recovery' | 'reset' | 'verification' | 'verify';
 interface User { id: string; email: string; emailVerified: boolean; legacyAccount: boolean }
 interface AuthResult { user?: User; message?: string; verificationRequired?: boolean; deliveryConfigured?: boolean; localRecovery?: boolean; localVerification?: boolean }
-class ApiError extends Error {
-  code?: string;
-  constructor(message: string, code?: string) { super(message); this.code = code; }
-}
-async function request<T>(path: string, body?: unknown): Promise<T> {
-  const response = await fetch(`/api${path}`, { credentials: 'same-origin', signal: AbortSignal.timeout(15_000), ...(body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) });
-  const result = await response.json();
-  if (!response.ok) throw new ApiError(result.error || 'No pudimos completar la solicitud. Intentá nuevamente.', result.code);
-  return result;
-}
 
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
