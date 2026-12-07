@@ -158,3 +158,12 @@ Cada gestión tiene revisión, confirmación, resultado, historial y constancia 
 Las cuentas nuevas requieren verificar su correo; las anteriores conservan su acceso con verificación pendiente. Sin configurar Brevo o Resend, la aplicación no envía mensajes y ofrece un procedimiento administrativo local. Para Brevo usar MAIL_PROVIDER, BREVO_API_KEY y MAIL_FROM_EMAIL en el servidor. Ver docs/authentication.md. Nunca pegar claves ni enlaces privados en el chat ni versionarlos.
 
 Verificaciones reproducibles: ejecutar el compilador de TypeScript y Vite; scripts/verification-test.mjs valida tokens y el contrato de correo sin envíos reales; scripts/smoke-test.mjs prueba registro y verificación, recuperación, adjuntos, las tres acciones, aislamiento de comprobantes, historial anterior y escenarios del pago. La conexión PostgreSQL real, el envío de correo real y el despliegue remoto necesitan configuración y pruebas posteriores.
+
+
+## Calidad de la lectura de facturas
+
+El lector amplía y normaliza las imágenes pequeñas antes del OCR. La extracción identifica totales etiquetados, cuentas numéricas espaciadas y vencimientos en formato ISO o día/mes/año. Prioriza un vencimiento Hasta el asociado al total y no toma las fechas de emisión, el recargo ni el último día de pago en entidades como primer vencimiento. Si encuentra valores contradictorios, deja el campo vacío para revisión. Las facturas con diseños distintos pueden requerir completar datos manualmente. La empresa se conserva desde la selección del usuario.
+
+La puntuación del OCR orienta sobre la lectura de caracteres y no garantiza la exactitud de los campos financieros. Los importes extraídos son los impresos en el documento, no una consulta de deuda vigente al prestador. La revisión y confirmación siguen siendo obligatorias.
+
+La regresión de extracción se ejecuta con scripts/invoice-fields-test.mjs y usa datos sintéticos. La prueba local con una imagen compartida por el equipo mejoró la lectura de ambos importes y fechas, sin incorporar esa imagen ni sus datos personales al repositorio. No acredita rendimiento ni exactitud universal en el alojamiento remoto. El parser de respuestas de la interfaz también tolera páginas HTML del proxy y muestra un error comprensible con el estado HTTP.

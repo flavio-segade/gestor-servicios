@@ -7,13 +7,50 @@ const emptyFields = (): ReviewFields => ({ provider: "", accountReference: "", a
 let readingImage = false;
 
 export function proposedFields(text: string): ReviewFields {
-  return {
-    provider: text.match(/^\s*Prestador\s*:\s*(.+)$/im)?.[1]?.trim() || "",
-    accountReference: text.match(/^\s*Cuenta\s*:\s*(.+)$/im)?.[1]?.trim() || "",
-    amountText: text.match(/^\s*Total\s*:\s*(?:ARS|\$)?\s*([\d.]+,\d{2})/im)?.[1] || "",
-    currency: "ARS",
-    dueDate: text.match(/^\s*Vencimiento\s*:\s*(\d{4}-\d{2}-\d{2})/im)?.[1] || "",
-  };
+  return extractReview(text).fields;
+}
+
+function extractReview(text: string) {
+  const fields = emptyFields();
+  const notes: string[] = [];
+  const lines = text.split(/\r?\n/).map(line => line.trim());
+  const candidates = { provider: new Set<string>(), accountReference: new Set<string>(), amountText: new Set<string>(), dueDate: new Set<string>() };
+  const amountPattern = /(?:ARS|\$)?\s*((?:\d{1,3}(?:\.\d{3})+|\d+),\d{2})(?!\d)/;
+  lines.forEach((line, index) => {
+    const provider = line.match(/^Prestador\s*:\s*(.+)$/i)?.[1];
+    if (provider) candidates.provider.add(provider.trim());
+    const account = line.match(/\bCuenta\s*:\s*(.+)$/i)?.[1];
+    if (account) candidates.accountReference.add(/^(?:\d\s*){10}$/.test(account.trim()) ? account.replace(/\s/g, "") : account.trim());
+    else {
+      const spaced = line.match(/\bCuenta\s+(?:N[°º"']?\s*)?((?:\d[ \t]*){10})(?![ \t]*\d)/i)?.[1];
+      if (spaced) candidates.accountReference.add(spaced.replace(/\s/g, ""));
+    }
+    // Only an explicit total label may contribute an amount, never taxes or subsidies.
+    const total = line.match(/\b(?:Total\s*:\s*|Total\s+a\s+pagar\b\s*:?\s*)(.*)$/i);
+    if (total) {
+      const value = total[1].match(amountPattern)?.[1] || (!total[1].trim() ? lines[index + 1]?.match(/^\s*(?:ARS|\$)?\s*((?:\d{1,3}(?:\.\d{3})+|\d+),\d{2})\s*$/)?.[1] : undefined);
+      if (value) candidates.amountText.add(value.replaceAll(".", ""));
+    }
+    const explicitDue = /^Vencimiento(?:\s*:|\s+\d)/i.test(line) && !/recargo|2do|segundo|2[°.]/i.test(line);
+    const firstUntil = /\bHasta el\b/i.test(line) && !/recargo|puede abonar|2do|segundo|2[°.]/i.test(line)
+      && lines.slice(index + 1, index + 3).some(next => /\bTotal\s+a\s+pagar\b/i.test(next));
+    if (explicitDue || firstUntil) {
+      const value = line.match(/\b(\d{4}-\d{2}-\d{2}|\d{2}\/\d{2}\/\d{4})\b/)?.[1];
+      if (value) {
+        const parts = value.split("/");
+        const iso = parts.length === 3 ? `${parts[2]}-${parts[1]}-${parts[0]}` : value;
+        const date = new Date(iso);
+        if (Number.isFinite(date.valueOf()) && date.toISOString().slice(0, 10) === iso) candidates.dueDate.add(iso);
+      }
+    }
+  });
+  for (const field of Object.keys(candidates) as (keyof typeof candidates)[]) {
+    const values = candidates[field];
+    if (values.size === 1) fields[field] = [...values][0];
+    const labels = { provider: "el prestador", accountReference: "la cuenta", amountText: "el total", dueDate: "el vencimiento" };
+    if (values.size > 1) notes.push(`Hay valores contradictorios para ${labels[field]}; completalo manualmente.`);
+  }
+  return { fields, notes };
 }
 
 export async function readInvoiceImage(dataUrl: unknown) {
@@ -26,7 +63,10 @@ export async function readInvoiceImage(dataUrl: unknown) {
   try {
     const metadata = await sharp(bytes, { limitInputPixels: 12_000_000, failOn: "error" }).metadata();
     if (metadata.format !== match[1] || !metadata.width || !metadata.height || metadata.width < 30 || metadata.height < 30 || (metadata.pages || 1) > 1) throw new Error();
-    sanitized = await sharp(bytes, { limitInputPixels: 12_000_000, failOn: "error" }).rotate().flatten({ background: "white" }).resize({ width: 2200, withoutEnlargement: true }).png().toBuffer();
+    // Enlarge small print without allowing preprocessing to exceed the input pixel limit.
+    const scale = Math.min(metadata.width < 1000 ? 3 : Math.max(1, 2000 / metadata.width), 2200 / metadata.width, Math.sqrt(12_000_000 / (metadata.width * metadata.height)));
+    const rotatedWidth = [5, 6, 7, 8].includes(metadata.orientation || 1) ? metadata.height : metadata.width;
+    sanitized = await sharp(bytes, { limitInputPixels: 12_000_000, failOn: "error" }).rotate().flatten({ background: "white" }).resize({ width: Math.max(1, Math.round(rotatedWidth * scale)) }).grayscale().normalize().png().toBuffer();
   } catch {
     throw new Error("No pudimos decodificar la imagen. Probá un PNG o JPEG de hasta 12 megapíxeles.");
   } finally { bytes.fill(0); }
@@ -52,7 +92,8 @@ export async function readInvoiceImage(dataUrl: unknown) {
     ]);
     const text = result.data.text.slice(0, 8000).trim();
     if (!text) return { text: "", fields: emptyFields(), reading: { mode: "manual", message: "No encontramos texto legible. Revisá la foto o completá los datos manualmente." } };
-    return { text, fields: proposedFields(text), reading: { mode: "ocr", confidence: Math.round(result.data.confidence), message: "Lectura OCR local. Revisá y corregí los campos; el prestador no verificó estos datos." } };
+    const extracted = extractReview(text);
+    return { text, fields: extracted.fields, reading: { mode: "ocr", confidence: Math.round(result.data.confidence), message: ["Lectura OCR local. Revisá y corregí los campos; el prestador no verificó estos datos.", ...extracted.notes].join(" ") } };
   } catch {
     return { text: "", fields: emptyFields(), reading: { mode: "manual", message: "El lector no pudo procesar la imagen a tiempo. Los datos se pueden completar manualmente." } };
   } finally {
