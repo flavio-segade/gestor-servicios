@@ -6,6 +6,7 @@ import { resolve, extname } from "node:path";
 import { aiStatus, analyzeInvoice } from "./invoice.ts";
 import { database as db, databaseMode } from "./database.ts";
 import { readInvoiceImage, validateReview } from "./image-invoice.ts";
+import { recoveryEmailConfigured, sendRecoveryEmail, resetPassword } from "./recovery.ts";
 
 const scrypt = promisify(scryptCallback);
 const port = Number(process.env.PORT || 4317);
@@ -18,6 +19,7 @@ const sourceUrl = "https://ayuda.movistar.com.ar/pregunta/quiero-dar-de-baja-el-
 const sessions = db.prepare("SELECT users.id, users.email FROM sessions JOIN users ON users.id = sessions.user_id WHERE token_hash = ? AND expires_at > ?");
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
 const limits = new Map<string, { count: number; until: number }>();
+const recoveryLimits = new Map<string, { count: number; until: number }>();
 
 function json(response: ServerResponse, status: number, payload: unknown) {
   response.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
@@ -122,6 +124,31 @@ const server = createServer(async (request, response) => {
     if (path === "/api/health" && method === "GET") {
       try { await db.health(); return json(response, 200, { status: "ok", database: databaseMode }); }
       catch { return json(response, 503, { error: "La base de datos no está disponible." }); }
+    }
+    if (path === "/api/auth/recovery" && method === "POST") {
+      const input = await body(request);
+      const email = typeof input.email === "string" ? input.email.trim().toLowerCase() : "";
+      const configured = recoveryEmailConfigured();
+      const localRecovery = !production && databaseMode === "sqlite";
+      if (configured && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email.length <= 254) {
+        const key = digest(email);
+        const previous = recoveryLimits.get(key);
+        const limit = previous && previous.until > Date.now() ? previous : { count: 0, until: Date.now() + 15 * 60 * 1000 };
+        limit.count += 1; recoveryLimits.set(key, limit);
+        if (limit.count <= 3) void sendRecoveryEmail(email, origin).catch(() => console.error(JSON.stringify({ event: "password_recovery_failed" })));
+        if (recoveryLimits.size > 500) for (const [key, value] of recoveryLimits) if (value.until <= Date.now()) recoveryLimits.delete(key);
+      }
+      return json(response, 200, {
+        deliveryConfigured: configured, localRecovery,
+        message: configured ? "Si el correo está registrado y el envío está disponible, recibirás un enlace de recuperación. Revisá también la carpeta de correo no deseado." : "El envío por correo todavía no está configurado. No se envió ningún mensaje. Usá el procedimiento local o contactá al administrador.",
+      });
+    }
+    if (path === "/api/auth/reset" && method === "POST") {
+      const input = await body(request);
+      try { await resetPassword(input.token, input.password); }
+      catch (error) { return json(response, 422, { error: (error as Error).message }); }
+      response.setHeader("Set-Cookie", `session=; ${cookieFlags}; Max-Age=0`);
+      return json(response, 200, { message: "Tu contraseña cambió. Ingresá con la nueva contraseña." });
     }
     if (["/api/auth/register", "/api/auth/login"].includes(path) && method === "POST") {
       const input = await body(request);

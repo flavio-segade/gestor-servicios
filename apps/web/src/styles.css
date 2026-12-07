@@ -29,6 +29,10 @@ p { color: #4a6273; }
 .intro-note { color: #557182; font-size: 13px; border-left: 3px solid #006b67; padding-left: 17px; margin-top: 38px; }
 .intro-note strong { display: block; color: #142b42; margin-top: 5px; font-size: 16px; }
 .auth-card { box-shadow: 0 16px 50px #142b4207; }
+.password-field { position: relative; }
+.password-field input { padding-right: 92px; }
+.password-toggle { position: absolute; right: 5px; top: 4px; min-height: 42px; padding: 7px 12px; border: 0; border-radius: 7px; background: #e8f4f1; color: #005c58; font-size: 13px; font-weight: 600; }
+.recovery-command { display: block; overflow-wrap: anywhere; font-size: 11px; line-height: 1.6; }
 label { display: block; font-size: 15px; font-weight: 600; margin: 20px 0 8px; }
 input { width: 100%; min-height: 50px; border: 1px solid #a9bdc6; background: #fff; color: #142b42; border-radius: 9px; padding: 11px 13px; }
 input::placeholder { color: #68818f; opacity: 1; }

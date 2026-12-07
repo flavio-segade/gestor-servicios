@@ -2,6 +2,15 @@ import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import PaymentFlow from './PaymentFlow';
 
+const initialResetToken = (() => {
+  const params = new URLSearchParams(window.location.hash.slice(1));
+  const token = params.get('reset');
+  if (token !== null) window.history.replaceState(null, '', window.location.pathname + window.location.search);
+  return token && /^[a-f0-9]{64}$/.test(token) ? token : '';
+})();
+
+type AuthMode = 'login' | 'register' | 'recovery' | 'reset';
+
 interface User { id: string; email: string }
 interface Consultation {
   id: string;
@@ -59,9 +68,15 @@ function Information({ item }: { item: Consultation }) {
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [booting, setBooting] = useState(true);
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [mode, setMode] = useState<AuthMode>(initialResetToken ? 'reset' : 'login');
+  const [resetToken, setResetToken] = useState(initialResetToken);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [passwordConfirmation, setPasswordConfirmation] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmation, setShowConfirmation] = useState(false);
+  const [authMessage, setAuthMessage] = useState('');
+  const [localRecovery, setLocalRecovery] = useState(false);
   const [category, setCategory] = useState('Telefonía móvil');
   const [company, setCompany] = useState('Movistar');
   const [lineLabel, setLineLabel] = useState('');
@@ -82,6 +97,7 @@ export default function App() {
   }
 
   useEffect(() => {
+    if (initialResetToken) { setBooting(false); return; }
     let active = true;
     fetch('/api/auth/me', { credentials: 'same-origin' }).then(async response => {
       if (response.status === 401) return;
@@ -95,14 +111,35 @@ export default function App() {
 
   useEffect(() => { if (user) void loadHistory(); }, [user]);
 
+  function changeMode(next: AuthMode) {
+    setMode(next); setPassword(''); setPasswordConfirmation('');
+    setShowPassword(false); setShowConfirmation(false); setError('');
+    setAuthMessage(''); setLocalRecovery(false);
+  }
+
   async function authenticate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError('');
+    setAuthMessage('');
+    if (mode === 'reset' && password !== passwordConfirmation) {
+      setError('Las contraseñas no coinciden. Revisá los dos campos.');
+      return;
+    }
     setBusy(true);
     try {
+      if (mode === 'recovery') {
+        const result = await request<{ message: string; deliveryConfigured: boolean; localRecovery: boolean }>('/auth/recovery', { email });
+        setAuthMessage(result.message); setLocalRecovery(result.localRecovery);
+        return;
+      }
+      if (mode === 'reset') {
+        const result = await request<{ message: string }>('/auth/reset', { token: resetToken, password });
+        setResetToken(''); changeMode('login'); setAuthMessage(result.message);
+        return;
+      }
       const result = await request<{ user: User }>(`/auth/${mode}`, { email, password });
       setUser(result.user);
-      setPassword('');
+      setPassword(''); setShowPassword(false);
     } catch (failure) { setError(failure instanceof Error ? failure.message : 'No pudimos iniciar sesión.'); }
     finally { setBusy(false); }
   }
@@ -141,14 +178,17 @@ export default function App() {
     <main id="main">
       {booting ? <div className="card" role="status">Comprobando tu sesión…</div> : !user ? <div className="auth-layout">
         <section className="intro"><span className="eyebrow">UN PASO A LA VEZ</span><h1>Tus facturas, paso a paso.</h1><p>Subí una imagen de prueba, revisá sus datos y simulá un pago con resultado e historial.</p><div className="intro-note">Recorrido principal<strong>Factura → revisión → pago de prueba</strong></div></section>
-        <section className="card auth-card" aria-labelledby="auth-title"><h2 id="auth-title">{mode === 'login' ? 'Ingresá a tu cuenta' : 'Creá tu cuenta'}</h2><p>Tu historial queda asociado a esta cuenta local.</p>
+        <section className="card auth-card" aria-labelledby="auth-title"><h2 id="auth-title">{{ login: 'Ingresá a tu cuenta', register: 'Creá tu cuenta', recovery: 'Recuperá tu contraseña', reset: 'Elegí una nueva contraseña' }[mode]}</h2><p>{mode === 'recovery' ? 'Ingresá el correo de tu cuenta para conocer las opciones de recuperación.' : mode === 'reset' ? 'Este enlace permite cambiar tu contraseña una sola vez.' : 'Tu historial queda asociado a esta cuenta.'}</p>
           <form onSubmit={event => void authenticate(event)}>
-            <label htmlFor="email">Correo electrónico</label><input id="email" type="email" autoComplete="email" required maxLength={254} value={email} onChange={event => setEmail(event.target.value)} />
-            <label htmlFor="password">Contraseña</label><input id="password" type="password" autoComplete={mode === 'login' ? 'current-password' : 'new-password'} minLength={10} maxLength={128} required value={password} onChange={event => setPassword(event.target.value)} aria-describedby="password-help" />
-            <p className="field-help" id="password-help">Usá al menos 10 caracteres.</p>
+            {mode !== 'reset' && <><label htmlFor="email">Correo electrónico</label><input id="email" type="email" autoComplete="email" required maxLength={254} value={email} onChange={event => setEmail(event.target.value)} /></>}
+            {mode !== 'recovery' && <><label htmlFor="password">{mode === 'reset' ? 'Nueva contraseña' : 'Contraseña'}</label><div className="password-field"><input id="password" type={showPassword ? 'text' : 'password'} autoComplete={mode === 'login' ? 'current-password' : 'new-password'} minLength={10} maxLength={128} required value={password} onChange={event => setPassword(event.target.value)} aria-describedby="password-help" /><button type="button" className="password-toggle" aria-controls="password" aria-pressed={showPassword} aria-label={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'} onPointerDown={event => event.preventDefault()} onClick={() => setShowPassword(value => !value)}>{showPassword ? 'Ocultar' : 'Mostrar'}</button></div><p className="field-help" id="password-help">Usá al menos 10 caracteres.</p></>}
+            {mode === 'reset' && <><label htmlFor="password-confirmation">Repetí la nueva contraseña</label><div className="password-field"><input id="password-confirmation" type={showConfirmation ? 'text' : 'password'} autoComplete="new-password" minLength={10} maxLength={128} required value={passwordConfirmation} onChange={event => setPasswordConfirmation(event.target.value)} /><button type="button" className="password-toggle" aria-controls="password-confirmation" aria-pressed={showConfirmation} aria-label={showConfirmation ? 'Ocultar confirmación de contraseña' : 'Mostrar confirmación de contraseña'} onPointerDown={event => event.preventDefault()} onClick={() => setShowConfirmation(value => !value)}>{showConfirmation ? 'Ocultar' : 'Mostrar'}</button></div></>}
             {error && <p className="error" role="alert">{error}</p>}
-            <button className="primary-button" type="submit" disabled={busy}>{busy ? 'Un momento…' : mode === 'login' ? 'Iniciar sesión' : 'Crear cuenta'}</button>
-          </form><button className="text-button" disabled={busy} onClick={() => { setMode(mode === 'login' ? 'register' : 'login'); setError(''); }}>{mode === 'login' ? 'No tengo cuenta. Quiero registrarme' : 'Ya tengo cuenta. Quiero ingresar'}</button>
+            {authMessage && <div className="notice" role="status"><p>{authMessage}</p>{localRecovery && <><p>En esta computadora, ejecutá el procedimiento local de recuperación indicado en README. El correo no se envió.</p><p>Desde PowerShell, en la carpeta del proyecto:</p><code className="recovery-command">.\scripts\recover-password.ps1</code></>}</div>}
+            <button className="primary-button" type="submit" disabled={busy}>{busy ? 'Un momento…' : { login: 'Iniciar sesión', register: 'Crear cuenta', recovery: 'Ver opciones de recuperación', reset: 'Guardar nueva contraseña' }[mode]}</button>
+          </form>
+          {mode === 'login' && <button className="text-button" type="button" disabled={busy} onClick={() => changeMode('recovery')}>Olvidé mi contraseña</button>}
+          <button className="text-button" type="button" disabled={busy} onClick={() => changeMode(mode === 'login' ? 'register' : 'login')}>{mode === 'login' ? 'No tengo cuenta. Quiero registrarme' : 'Volver a iniciar sesión'}</button>
         </section>
       </div> : <>
         <section className="page-intro"><span className="eyebrow">TU ESPACIO</span><h1>Tus facturas y servicios</h1><p>Empezá por la factura. La consulta de información de Movistar sigue disponible más abajo.</p></section>

@@ -135,3 +135,13 @@ El OCR devuelve texto real y propone campos con evidencia. Los campos que no rec
 El simulador admite medio ficticio billetera o débito y escenarios aprobada, rechazada por fondos insuficientes o pendiente por falta de confirmación. Guarda factura revisada, intento, estado y motivo. Una misma factura conserva un solo intento; cambiar medio o escenario después de confirmar devuelve conflicto. El historial permite consultar el resultado incierto sin reenviar. Ningún escenario representa una acreditación financiera real.
 
 La prueba integral `node scripts/smoke-test.mjs` cubre imagen válida e inválida, OCR real, revisión, estados y motivos, persistencia, diez confirmaciones concurrentes, aislamiento entre cuentas, CSRF y cierre de sesión. En esta máquina, la imagen ficticia se leyó en aproximadamente 687 ms con confianza 94 y RSS observada de 171 MB al terminar. La memoria máxima y el rendimiento en Render no fueron medidos.
+
+## Recuperar el acceso local
+
+Ingreso y registro permiten mostrar u ocultar la contraseña. Si la olvidaste, elegí **Olvidé mi contraseña**. La respuesta no confirma si un correo está registrado. Hoy no hay transporte de correo configurado, y la pantalla lo informa sin afirmar que se envió un mensaje.
+
+En esta computadora, desde PowerShell en la raíz del proyecto, ejecutá ` .\scripts\recover-password.ps1 `. El comando administrativo pide el correo y muestra un enlace local privado. Abrilo en el navegador para elegir y confirmar una nueva contraseña. No pegues ese enlace en chats. La autorización de este procedimiento proviene del acceso a los archivos y a la base local del equipo; no está disponible como endpoint público. No modifica la contraseña hasta que se presenta el token y se elige la nueva clave.
+
+Los tokens contienen 32 bytes aleatorios, se guardan como hash y vencen a los 15 minutos. Un enlace nuevo invalida los anteriores para esa cuenta. Al cambiar la contraseña se consumen todos sus enlaces y se revocan todas sus sesiones, conservando facturas e historial. Las pruebas cubren expiración, reuso, concurrencia y aislamiento de otra cuenta.
+
+Para habilitar recuperación por correo, configurar en servidor `RESEND_API_KEY` y `RECOVERY_FROM_EMAIL` con un remitente autorizado. Esa entrega no se probó ni se activó en este bloque. La API mantiene respuesta genérica y límites de frecuencia; nunca devuelve el enlace ni el token. El enlace lleva el secreto en el fragmento del navegador, que la interfaz retira antes de consultar la API.

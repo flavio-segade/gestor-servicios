@@ -2,16 +2,18 @@ import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 
 const root = resolve(".local-data");
 await mkdir(root, { recursive: true });
 const directory = await mkdtemp(resolve(root, "regression-"));
 const base = "http://127.0.0.1:14317";
 const child = spawn(process.execPath, ["--experimental-strip-types", "apps/api/src/server.ts"], {
-  env: { ...process.env, PORT: "14317", NODE_ENV: "test", APP_ORIGIN: base, RENDER_EXTERNAL_URL: "", DATABASE_URL: "", DATA_DIRECTORY: directory, AI_PROVIDER: "ollama", OLLAMA_MODEL: "" },
+  env: { ...process.env, PORT: "14317", NODE_ENV: "test", APP_ORIGIN: base, RENDER_EXTERNAL_URL: "", DATABASE_URL: "", DATA_DIRECTORY: directory, AI_PROVIDER: "ollama", OLLAMA_MODEL: "", RESEND_API_KEY: "", RECOVERY_FROM_EMAIL: "" },
   stdio: ["ignore", "pipe", "pipe"],
 });
 let output = "";
+let recoveryDatabase;
 child.stdout.on("data", chunk => { output += chunk.toString(); });
 child.stderr.on("data", () => {});
 
@@ -80,10 +82,37 @@ try {
   const finalHistory = await request("/api/payments", undefined, cookie);
   assert.equal(finalHistory.body.items.length, 4);
   assert.ok(finalHistory.body.items.every(item => typeof item.reason === "string" && item.reason.length > 10));
+  const recoveryKnown = await request("/api/auth/recovery", { email: account.email });
+  const recoveryUnknown = await request("/api/auth/recovery", { email: "unknown@example.test" });
+  assert.equal(recoveryKnown.status, 200);
+  assert.deepEqual(recoveryKnown.body, recoveryUnknown.body);
+  assert.equal(recoveryKnown.body.deliveryConfigured, false);
+  assert.ok(!Object.hasOwn(recoveryKnown.body, "token"));
+  assert.equal((await request("/api/auth/reset", { token: "wrong-token", password: "Nueva-clave-segura-2026" })).status, 422);
+  process.env.NODE_ENV = "test"; process.env.DATABASE_URL = ""; process.env.DATA_DIRECTORY = directory;
+  const { issueRecoveryToken } = await import("../apps/api/src/recovery.ts");
+  recoveryDatabase = (await import("../apps/api/src/database.ts")).database;
+  const expired = await issueRecoveryToken(account.email);
+  assert.ok(expired);
+  await recoveryDatabase.prepare("UPDATE password_resets SET expires_at = ? WHERE token_hash = ?").run(Date.now() - 1000, createHash("sha256").update(expired.token).digest("hex"));
+  assert.equal((await request("/api/auth/reset", { token: expired.token, password: "Nueva-clave-segura-2026" })).status, 422);
+  const superseded = await issueRecoveryToken(account.email);
+  const active = await issueRecoveryToken(account.email);
+  assert.ok(superseded && active);
+  assert.equal((await request("/api/auth/reset", { token: superseded.token, password: "Nueva-clave-segura-2026" })).status, 422);
+  const resetResults = await Promise.all(Array.from({ length: 2 }, () => request("/api/auth/reset", { token: active.token, password: "Nueva-clave-segura-2026", email: "other@example.test" })));
+  assert.deepEqual(resetResults.map(item => item.status).sort(), [200, 422]);
+  assert.equal((await request("/api/auth/me", undefined, cookie)).status, 401);
+  assert.equal((await request("/api/auth/me", undefined, registered.cookie)).status, 401);
+  assert.equal((await request("/api/auth/me", undefined, other.cookie)).status, 200);
+  assert.equal((await request("/api/auth/login", account)).status, 401);
+  assert.equal((await request("/api/auth/login", { ...account, password: "Nueva-clave-segura-2026" })).status, 200);
+  assert.equal((await request("/api/auth/reset", { token: active.token, password: "Nueva-clave-segura-2026" })).status, 422);
   assert.equal((await request("/api/auth/logout", {}, cookie, "https://other.example")).status, 403);
   assert.equal((await request("/api/auth/logout", {}, cookie)).status, 200);
   assert.equal((await request("/api/auth/me", undefined, cookie)).status, 401);
-  console.log(JSON.stringify({ result: "passed", database: "sqlite", concurrentConfirmations: 10, uniquePayments: 1, accountIsolation: true, csrf: true, logoutRevokesSession: true, imageOcr: true, scenarios: ["success", "declined", "timeout"], persistedAttempts: 4 }));
+  console.log(JSON.stringify({ result: "passed", database: "sqlite", concurrentConfirmations: 10, uniquePayments: 1, accountIsolation: true, csrf: true, logoutRevokesSession: true, imageOcr: true, scenarios: ["success", "declined", "timeout"], persistedAttempts: 4, passwordRecovery: { genericResponse: true, expiredRejected: true, supersededRejected: true, concurrentUseOnce: true, replayRejected: true, sessionsRevoked: true, otherAccountUnaffected: true } }));
 } finally {
+  if (recoveryDatabase) await recoveryDatabase.close();
   child.kill("SIGTERM");
 }
