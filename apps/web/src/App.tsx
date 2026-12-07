@@ -18,7 +18,7 @@ class ApiError extends Error {
   constructor(message: string, code?: string) { super(message); this.code = code; }
 }
 async function request<T>(path: string, body?: unknown): Promise<T> {
-  const response = await fetch(`/api${path}`, { credentials: 'same-origin', ...(body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) });
+  const response = await fetch(`/api${path}`, { credentials: 'same-origin', signal: AbortSignal.timeout(15_000), ...(body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) });
   const result = await response.json();
   if (!response.ok) throw new ApiError(result.error || 'No pudimos completar la solicitud. Intentá nuevamente.', result.code);
   return result;
@@ -39,6 +39,18 @@ export default function App() {
   const [localHelp, setLocalHelp] = useState<'recovery' | 'verification' | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [profileMessage, setProfileMessage] = useState('');
+  const [profileError, setProfileError] = useState('');
+  const [profileLocalHelp, setProfileLocalHelp] = useState(false);
+  const [verifyingProfile, setVerifyingProfile] = useState(false);
+  const [profileCooldown, setProfileCooldown] = useState(false);
+  const [commandCopied, setCommandCopied] = useState(false);
+
+  useEffect(() => {
+    if (!profileCooldown) return;
+    const timer = setTimeout(() => setProfileCooldown(false), 30_000);
+    return () => clearTimeout(timer);
+  }, [profileCooldown]);
 
   useEffect(() => {
     if (initialLink.reset || initialLink.verify) { setBooting(false); return; }
@@ -86,13 +98,15 @@ export default function App() {
     finally { setBusy(false); }
   }
   async function requestVerificationForProfile() {
-    if (!user) return;
-    setBusy(true); setError('');
+    if (!user || verifyingProfile || profileCooldown) return;
+    setVerifyingProfile(true); setProfileError(''); setProfileMessage('Consultando las opciones de verificación…'); setProfileLocalHelp(false); setCommandCopied(false);
     try {
       const result = await request<AuthResult>('/auth/verification/request', { email: user.email });
-      setMessage(result.message || 'Revisá tu correo.'); setLocalHelp(result.localVerification ? 'verification' : null);
-    } catch (failure) { setError(failure instanceof Error ? failure.message : 'No pudimos solicitar la verificación.'); }
-    finally { setBusy(false); }
+      setProfileMessage(result.message || 'Consultá las opciones de verificación disponibles.'); setProfileLocalHelp(Boolean(result.localVerification)); setProfileCooldown(true);
+    } catch (failure) {
+      setProfileMessage('');
+      setProfileError(failure instanceof DOMException && failure.name === 'TimeoutError' ? 'La consulta demoró demasiado. Volvé a intentar en unos segundos.' : failure instanceof ApiError ? failure.message : 'No pudimos conectar con la aplicación. Revisá la conexión y volvé a intentar.');
+    } finally { setVerifyingProfile(false); }
   }
   const title = { login: 'Ingresá a tu cuenta', register: 'Creá tu cuenta', recovery: 'Recuperá tu contraseña', reset: 'Elegí una nueva contraseña', verification: 'Verificá tu correo', verify: 'Confirmá tu correo' }[mode];
   const needsPassword = mode === 'login' || mode === 'register' || mode === 'reset';
@@ -102,7 +116,7 @@ export default function App() {
   return <>
     <a className="skip-link" href="#main">Ir al contenido</a>
     <header className="site-header"><a className="brand" href="/" aria-label="Gestor de servicios, inicio"><span className="brand-icon" aria-hidden="true">G</span><span>Gestor de servicios<small>Tus gestiones, más claras</small></span></a>
-      {user ? <details className="user-profile"><summary><span className="profile-avatar" aria-hidden="true">{user.email.charAt(0).toUpperCase()}</span><span className="profile-email">{user.email}<small>{user.emailVerified ? 'Correo verificado' : 'Verificación pendiente'}</small></span></summary><div className="profile-menu"><p>{user.email}</p>{!user.emailVerified && <button type="button" className="quiet-button" disabled={busy} onClick={() => void requestVerificationForProfile()}>Verificar mi correo</button>}<button type="button" className="quiet-button" disabled={busy} onClick={() => void logout()}>Cerrar sesión</button></div></details> : null}
+      {user ? <details className="user-profile"><summary><span className="profile-avatar" aria-hidden="true">{user.email.charAt(0).toUpperCase()}</span><span className="profile-email">{user.email}<small>{user.emailVerified ? 'Correo verificado' : 'Verificación pendiente'}</small></span></summary><div className="profile-menu"><p>{user.email}</p>{!user.emailVerified && <button type="button" className="quiet-button" disabled={busy || verifyingProfile || profileCooldown} aria-describedby="profile-verification-feedback" onClick={() => void requestVerificationForProfile()}>{verifyingProfile ? 'Consultando opciones…' : profileCooldown ? 'Opciones actualizadas · Esperá para repetir' : 'Verificar mi correo'}</button>}<div id="profile-verification-feedback" className="profile-feedback" aria-busy={verifyingProfile}>{profileMessage && <p role="status">{profileMessage}</p>}{profileError && <p className="error" role="alert">{profileError}</p>}{profileLocalHelp && <div className="profile-local-help"><strong>Verificación en esta computadora</strong><p>Abrí PowerShell en la carpeta del proyecto y ejecutá:</p><code className="recovery-command">.\scripts\verify-email.ps1</code><p>El procedimiento pide tu correo y muestra un enlace privado. Abrilo para confirmar tu cuenta.</p><button className="text-button" type="button" onClick={() => { void navigator.clipboard.writeText('.\\scripts\\verify-email.ps1').then(() => setCommandCopied(true)).catch(() => setProfileError('No pudimos copiar el comando. Podés seleccionarlo y copiarlo manualmente.')); }}>{commandCopied ? 'Comando copiado' : 'Copiar comando'}</button></div>}</div><button type="button" className="quiet-button" disabled={busy} onClick={() => void logout()}>Cerrar sesión</button></div></details> : null}
     </header>
     <main id="main">
       {booting ? <div className="card" role="status">Comprobando tu sesión…</div> : !user ? <div className="auth-layout">
