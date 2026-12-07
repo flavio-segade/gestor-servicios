@@ -140,7 +140,7 @@ export default function App() {
     </header>
     <main id="main">
       {booting ? <div className="card" role="status">Comprobando tu sesión…</div> : !user ? <div className="auth-layout">
-        <section className="intro"><span className="eyebrow">UN PASO A LA VEZ</span><h1>Entendé qué hacer con tus servicios.</h1><p>Consultá cómo gestionar una baja y guardá la información para volver a verla cuando la necesites.</p><div className="intro-note">Primer servicio disponible<strong>Movistar · Telefonía móvil</strong></div></section>
+        <section className="intro"><span className="eyebrow">UN PASO A LA VEZ</span><h1>Tus facturas, paso a paso.</h1><p>Subí una imagen de prueba, revisá sus datos y simulá un pago con resultado e historial.</p><div className="intro-note">Recorrido principal<strong>Factura → revisión → pago de prueba</strong></div></section>
         <section className="card auth-card" aria-labelledby="auth-title"><h2 id="auth-title">{mode === 'login' ? 'Ingresá a tu cuenta' : 'Creá tu cuenta'}</h2><p>Tu historial queda asociado a esta cuenta local.</p>
           <form onSubmit={event => void authenticate(event)}>
             <label htmlFor="email">Correo electrónico</label><input id="email" type="email" autoComplete="email" required maxLength={254} value={email} onChange={event => setEmail(event.target.value)} />
@@ -151,7 +151,7 @@ export default function App() {
           </form><button className="text-button" disabled={busy} onClick={() => { setMode(mode === 'login' ? 'register' : 'login'); setError(''); }}>{mode === 'login' ? 'No tengo cuenta. Quiero registrarme' : 'Ya tengo cuenta. Quiero ingresar'}</button>
         </section>
       </div> : <>
-        <section className="page-intro"><span className="eyebrow">TU ESPACIO</span><h1>¿Qué servicio querés gestionar?</h1><p>Elegí el servicio y consultá la información pública del prestador.</p></section>
+        <section className="page-intro"><span className="eyebrow">TU ESPACIO</span><h1>Tus facturas y servicios</h1><p>Empezá por la factura. La consulta de información de Movistar sigue disponible más abajo.</p></section>
         <PaymentFlow />
         <div className="dashboard"><section className="card" aria-labelledby="consult-title"><span className="section-number">01 / CONSULTAR</span><h2 id="consult-title">Prepará tu gestión</h2><form onSubmit={event => void consult(event)}>
           <label htmlFor="category">Tipo de servicio</label><div className="search-field"><span aria-hidden="true">⌕</span><input id="category" list="categories" required value={category} onChange={event => setCategory(event.target.value)} placeholder="Buscar servicio" /></div><datalist id="categories"><option value="Telefonía móvil" /></datalist>

@@ -88,6 +88,20 @@ footer { text-align: center; color: #637a88; font-size: 11px; padding: 35px 20px
 .invoice-total dd { font-size: 24px; color: #006b67; }
 .payment-success { background: #e8f4f1; color: #005c58; }
 .payment-success p { color: #005c58; margin: 8px 0; }
+.invoice-preview { display: block; max-width: 100%; max-height: 300px; object-fit: contain; margin: 18px auto; border: 1px solid #dce5e8; border-radius: 10px; }
+.checkbox-label { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; }
+.checkbox-label input { min-height: 22px; width: 22px; margin-top: 2px; flex-shrink: 0; }
+.invoice-fields { border: 0; padding: 0; margin: 24px 0 0; min-width: 0; }
+.invoice-fields legend { font-weight: 600; font-size: 17px; }
+.ocr-evidence { margin: 20px 0; font-size: 13px; }
+.ocr-evidence summary { color: #006b67; font-weight: 600; cursor: pointer; }
+.ocr-evidence pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #f2f5f7; padding: 12px; border-radius: 8px; max-height: 240px; overflow: auto; }
+select { font: inherit; width: 100%; min-height: 50px; border: 1px solid #a9bdc6; background: white; color: #142b42; border-radius: 9px; padding: 11px 13px; }
+.demo-scenario { border: 1px solid #e9d9b8; border-radius: 10px; margin: 24px 0; padding: 15px; min-width: 0; }
+.demo-scenario legend { font-weight: 600; font-size: 14px; color: #795114; }
+.demo-scenario label { margin-top: 8px; }
+.payment-rejected { background: #fff0ec; color: #913716; }
+.payment-pending { background: #fff2db; color: #795114; }
 @media (max-width: 780px) { .payment-heading { align-items: start; flex-direction: column; gap: 8px; } }
 @media (max-width: 780px) { .auth-layout, .dashboard { grid-template-columns: 1fr; gap: 25px; } .auth-layout { min-height: auto; } main { padding-top: 30px; } .intro { padding: 0; } .intro p { font-size: 16px; } .intro-note { margin-top: 22px; } .card { padding: 25px; } .result-panel { min-height: 300px; } }
 @media (max-width: 450px) { .site-header { padding: 17px 18px; min-height: 85px; } .brand { font-size: 16px; gap: 9px; } .brand-icon { width: 35px; height: 35px; font-size: 22px; } .brand small { font-size: 10px; } .site-header .quiet-button { padding: 8px; font-size: 11px; } main { padding: 26px 16px 15px; } .card { padding: 22px; border-radius: 15px; } .history-list li { align-items: stretch; flex-direction: column; gap: 12px; } .history-list .secondary-button { align-self: start; } .history-heading .quiet-button { font-size: 12px; } }

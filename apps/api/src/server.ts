@@ -1,39 +1,18 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomBytes, scrypt as scryptCallback, timingSafeEqual, createHash } from "node:crypto";
 import { promisify } from "node:util";
-import { DatabaseSync } from "node:sqlite";
-import { mkdir, readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { resolve, extname } from "node:path";
 import { aiStatus, analyzeInvoice } from "./invoice.ts";
+import { database as db, databaseMode } from "./database.ts";
+import { readInvoiceImage, validateReview } from "./image-invoice.ts";
 
 const scrypt = promisify(scryptCallback);
 const port = Number(process.env.PORT || 4317);
-const origin = `http://127.0.0.1:${port}`;
-const dataDirectory = resolve(process.env.DATA_DIRECTORY || ".local-data");
-await mkdir(dataDirectory, { recursive: true });
-const db = new DatabaseSync(resolve(dataDirectory, "gestor.sqlite"));
-db.exec(`
-  PRAGMA foreign_keys = ON;
-  PRAGMA journal_mode = WAL;
-  CREATE TABLE IF NOT EXISTS users (
-    id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, salt TEXT NOT NULL
-  );
-  CREATE TABLE IF NOT EXISTS sessions (
-    token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), expires_at INTEGER NOT NULL
-  );
-  CREATE TABLE IF NOT EXISTS consultations (
-    id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), line_label TEXT NOT NULL,
-    created_at TEXT NOT NULL, information TEXT NOT NULL
-  );
-  CREATE INDEX IF NOT EXISTS consultations_owner ON consultations(user_id, created_at);
-  CREATE TABLE IF NOT EXISTS invoices (
-    id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), payload TEXT NOT NULL, created_at TEXT NOT NULL
-  );
-  CREATE TABLE IF NOT EXISTS demo_payments (
-    id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), invoice_id TEXT UNIQUE NOT NULL REFERENCES invoices(id),
-    confirmation_key TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE(user_id, confirmation_key)
-  );
-`);
+const production = process.env.NODE_ENV === "production";
+const origin = new URL(process.env.APP_ORIGIN || process.env.RENDER_EXTERNAL_URL || `http://127.0.0.1:${port}`).origin;
+if (production && !origin.startsWith("https://")) throw new Error("A public HTTPS origin is required in production.");
+const cookieFlags = `HttpOnly; SameSite=Strict; Path=/${production ? "; Secure" : ""}`;
 
 const sourceUrl = "https://ayuda.movistar.com.ar/pregunta/quiero-dar-de-baja-el-servicio.html";
 const sessions = db.prepare("SELECT users.id, users.email FROM sessions JOIN users ON users.id = sessions.user_id WHERE token_hash = ? AND expires_at > ?");
@@ -50,23 +29,27 @@ async function body(request: IncomingMessage): Promise<Record<string, unknown>> 
   let content = "";
   for await (const chunk of request) {
     content += chunk.toString();
-    if (Buffer.byteLength(content) > 16_384) throw new Error("La solicitud es demasiado grande.");
+    const maximum = request.url === "/api/invoices/image" ? 6 * 1024 * 1024 : 16_384;
+    if (Buffer.byteLength(content) > maximum) throw new Error("La solicitud es demasiado grande.");
   }
   const value = JSON.parse(content);
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Solicitud inválida.");
   return value;
 }
 
-function currentUser(request: IncomingMessage) {
+async function currentUser(request: IncomingMessage) {
   const token = request.headers.cookie?.split("; ").find(value => value.startsWith("session="))?.slice(8);
-  return token ? sessions.get(digest(token), Date.now()) as { id: string; email: string } | undefined : undefined;
+  return token ? await sessions.get(digest(token), Date.now()) as { id: string; email: string } | undefined : undefined;
 }
 
-function startSession(response: ServerResponse, userId: string) {
+async function startSession(response: ServerResponse, userId: string, account?: { email: string; hash: string; salt: string }) {
   const token = randomBytes(32).toString("hex");
-  db.prepare("DELETE FROM sessions WHERE expires_at <= ?").run(Date.now());
-  db.prepare("INSERT INTO sessions VALUES (?, ?, ?)").run(digest(token), userId, Date.now() + 12 * 60 * 60 * 1000);
-  response.setHeader("Set-Cookie", `session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200`);
+  await db.transaction(async client => {
+    if (account) await client.run("INSERT INTO users VALUES (?, ?, ?, ?)", [userId, account.email, account.hash, account.salt]);
+    await client.run("DELETE FROM sessions WHERE expires_at <= ?", [Date.now()]);
+    await client.run("INSERT INTO sessions VALUES (?, ?, ?)", [digest(token), userId, Date.now() + 12 * 60 * 60 * 1000]);
+  });
+  response.setHeader("Set-Cookie", `session=${token}; ${cookieFlags}; Max-Age=43200`);
 }
 
 async function officialInformation() {
@@ -110,13 +93,19 @@ function historyItem(row: Record<string, unknown>) {
   };
 }
 
+function paymentItem(row: Record<string, unknown>) {
+  const invoice = JSON.parse(String(row.payload));
+  return { id: row.id, invoiceId: row.invoice_id, provider: invoice.provider, amountCents: invoice.amountCents,
+    currency: "ARS", status: row.status, reason: row.reason, outcomeCode: row.outcome_code, paymentMethod: row.payment_method, createdAt: row.created_at };
+}
+
 const server = createServer(async (request, response) => {
   const started = performance.now();
   const path = new URL(request.url || "/", origin).pathname;
   const method = request.method || "GET";
   response.setHeader("X-Content-Type-Options", "nosniff");
   response.setHeader("Referrer-Policy", "no-referrer");
-  response.setHeader("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
+  response.setHeader("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
   response.on("finish", () => {
     console.log(JSON.stringify({ method, path: path.startsWith("/api/") ? path : "web", status: response.statusCode, durationMs: Math.round(performance.now() - started) }));
   });
@@ -130,7 +119,10 @@ const server = createServer(async (request, response) => {
       if (limit.count > 30) return json(response, 429, { error: "Hubo muchos intentos. Esperá un minuto para continuar." });
       if (limits.size > 500) for (const [key, value] of limits) if (value.until <= Date.now()) limits.delete(key);
     }
-    if (path === "/api/health" && method === "GET") return json(response, 200, { status: "ok", mode: "local-pilot" });
+    if (path === "/api/health" && method === "GET") {
+      try { await db.health(); return json(response, 200, { status: "ok", database: databaseMode }); }
+      catch { return json(response, 503, { error: "La base de datos no está disponible." }); }
+    }
     if (["/api/auth/register", "/api/auth/login"].includes(path) && method === "POST") {
       const input = await body(request);
       const email = typeof input.email === "string" ? input.email.trim().toLowerCase() : "";
@@ -140,26 +132,53 @@ const server = createServer(async (request, response) => {
         const salt = randomBytes(16).toString("hex");
         const hash = await scrypt(password, salt, 64) as Buffer;
         const id = randomBytes(16).toString("hex");
-        try { db.prepare("INSERT INTO users VALUES (?, ?, ?, ?)").run(id, email, hash.toString("hex"), salt); }
+        try { await startSession(response, id, { email, hash: hash.toString("hex"), salt }); }
         catch { return json(response, 409, { error: "No se pudo crear la cuenta. Si ya la registraste, elegí Ingresar." }); }
-        startSession(response, id);
         return json(response, 201, { user: { id, email } });
       }
-      const user = db.prepare("SELECT * FROM users WHERE email = ?").get(email);
+      const user = await db.prepare("SELECT * FROM users WHERE email = ?").get(email);
       const candidate = await scrypt(password, String(user?.salt || "missing-user-salt"), 64) as Buffer;
       if (!user || !timingSafeEqual(candidate, Buffer.from(String(user.password_hash), "hex"))) return json(response, 401, { error: "El correo o la contraseña no coinciden." });
-      startSession(response, String(user.id));
+      await startSession(response, String(user.id));
       return json(response, 200, { user: { id: user.id, email: user.email } });
     }
     if (path === "/api/auth/logout" && method === "POST") {
       const token = request.headers.cookie?.split("; ").find(value => value.startsWith("session="))?.slice(8);
-      if (token) db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(digest(token));
-      response.setHeader("Set-Cookie", "session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0");
+      if (token) await db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(digest(token));
+      response.setHeader("Set-Cookie", `session=; ${cookieFlags}; Max-Age=0`);
       return json(response, 200, { ok: true });
     }
     if (path.startsWith("/api/")) {
-      const user = currentUser(request);
+      const user = await currentUser(request);
       if (!user) return json(response, 401, { error: "Ingresá a tu cuenta para continuar." });
+      if (path === "/api/invoices/image" && method === "POST") {
+        const input = await body(request);
+        let result;
+        try { result = await readInvoiceImage(input.dataUrl); }
+        catch (error) { return json(response, 422, { error: (error as Error).message }); }
+        const id = randomBytes(16).toString("hex");
+        await db.prepare("INSERT INTO invoices VALUES (?, ?, ?, ?)").run(id, user.id, JSON.stringify({ reviewed: false, fields: result.fields, reading: result.reading }), new Date().toISOString());
+        return json(response, 201, { draftId: id, ...result });
+      }
+      if (path === "/api/invoices/review" && method === "POST") {
+        const input = await body(request);
+        let reviewed;
+        try { reviewed = validateReview(input.fields); }
+        catch (error) { return json(response, 422, { error: (error as Error).message }); }
+        const invoiceId = typeof input.invoiceId === "string" ? input.invoiceId : randomBytes(16).toString("hex");
+        const result = await db.transaction(async client => {
+          if (input.invoiceId) {
+            if (databaseMode === "postgres") await client.all("SELECT id FROM invoices WHERE id = ? AND user_id = ? FOR UPDATE", [invoiceId, user.id]);
+            const existing = (await client.all("SELECT * FROM invoices WHERE id = ? AND user_id = ?", [invoiceId, user.id]))[0];
+            if (!existing) return { status: 404, error: "No encontramos esa factura en tu cuenta." };
+            if ((await client.all("SELECT id FROM demo_payments WHERE invoice_id = ?", [invoiceId])).length) return { status: 409, error: "Esta factura ya tiene un intento. Cargá otra factura para hacer una nueva prueba." };
+            await client.run("UPDATE invoices SET payload = ? WHERE id = ? AND user_id = ?", [JSON.stringify(reviewed), invoiceId, user.id]);
+          } else await client.run("INSERT INTO invoices VALUES (?, ?, ?, ?)", [invoiceId, user.id, JSON.stringify(reviewed), new Date().toISOString()]);
+          return { status: 200 };
+        });
+        if (result.error) return json(response, result.status, { error: result.error });
+        return json(response, 200, { invoice: { id: invoiceId, ...reviewed } });
+      }
       if (path === "/api/ai/status" && method === "GET") return json(response, 200, await aiStatus());
       if (path === "/api/invoices/analyze" && method === "POST") {
         const input = await body(request);
@@ -168,33 +187,50 @@ const server = createServer(async (request, response) => {
         try { result = await analyzeInvoice(input.text); }
         catch (error) { return json(response, 422, { error: (error as Error).message }); }
         const id = randomBytes(16).toString("hex");
-        db.prepare("INSERT INTO invoices VALUES (?, ?, ?, ?)").run(id, user.id, JSON.stringify(result.invoice), new Date().toISOString());
+        await db.prepare("INSERT INTO invoices VALUES (?, ?, ?, ?)").run(id, user.id, JSON.stringify({ ...result.invoice, reviewed: true }), new Date().toISOString());
         console.log(JSON.stringify({ event: "invoice_analysis", mode: result.invoice.analysis.mode, model: result.invoice.analysis.model, inputTokens: result.invoice.analysis.inputTokens, outputTokens: result.invoice.analysis.outputTokens, durationMs: result.invoice.analysis.durationMs }));
         return json(response, 201, { ...result, invoice: { ...result.invoice, id } });
       }
       if (path === "/api/payments" && method === "GET") {
-        const rows = db.prepare("SELECT demo_payments.*, invoices.payload FROM demo_payments JOIN invoices ON invoices.id = demo_payments.invoice_id WHERE demo_payments.user_id = ? ORDER BY demo_payments.created_at DESC").all(user.id);
-        return json(response, 200, { items: rows.map(row => ({ id: row.id, invoiceId: row.invoice_id, provider: JSON.parse(String(row.payload)).provider, amountCents: JSON.parse(String(row.payload)).amountCents, currency: "ARS", status: "simulated", createdAt: row.created_at })) });
+        const rows = await db.prepare("SELECT demo_payments.*, invoices.payload FROM demo_payments JOIN invoices ON invoices.id = demo_payments.invoice_id WHERE demo_payments.user_id = ? ORDER BY demo_payments.created_at DESC").all(user.id);
+        return json(response, 200, { items: rows.map(paymentItem) });
       }
       if (path === "/api/payments" && method === "POST") {
         const input = await body(request);
         if (typeof input.invoiceId !== "string" || typeof input.confirmationKey !== "string" || !/^[a-zA-Z0-9-]{16,80}$/.test(input.confirmationKey)) return json(response, 400, { error: "Revisá la factura antes de confirmar." });
-        const invoice = db.prepare("SELECT * FROM invoices WHERE id = ? AND user_id = ?").get(input.invoiceId, user.id);
+        const invoice = await db.prepare("SELECT * FROM invoices WHERE id = ? AND user_id = ?").get(input.invoiceId, user.id);
         if (!invoice) return json(response, 404, { error: "No encontramos esa factura en tu cuenta." });
-        const byKey = db.prepare("SELECT * FROM demo_payments WHERE user_id = ? AND confirmation_key = ?").get(user.id, input.confirmationKey);
-        if (byKey && byKey.invoice_id !== invoice.id) return json(response, 409, { error: "Esta confirmación corresponde a otra factura." });
-        let payment = db.prepare("SELECT * FROM demo_payments WHERE invoice_id = ? AND user_id = ?").get(invoice.id, user.id);
-        if (!payment) {
-          const id = randomBytes(16).toString("hex");
-          db.prepare("INSERT INTO demo_payments VALUES (?, ?, ?, ?, ?)").run(id, user.id, invoice.id, input.confirmationKey, new Date().toISOString());
-          payment = db.prepare("SELECT * FROM demo_payments WHERE id = ?").get(id)!;
-        }
         const payload = JSON.parse(String(invoice.payload));
-        return json(response, 200, { payment: { id: payment.id, invoiceId: invoice.id, provider: payload.provider, amountCents: payload.amountCents, currency: "ARS", status: "simulated", createdAt: payment.created_at } });
+        if (payload.reviewed === false) return json(response, 409, { error: "Revisá y guardá los datos de la factura antes de confirmar." });
+        const scenario = input.scenario || "success";
+        const paymentMethod = input.paymentMethod || "demo-wallet";
+        if (!["success", "declined", "timeout"].includes(String(scenario)) || !["demo-wallet", "demo-debit"].includes(String(paymentMethod))) return json(response, 422, { error: "Elegí un medio y un escenario de prueba válidos." });
+        const outcomes = {
+          success: { status: "simulated_succeeded", code: "DEMO_APPROVED", reason: "El simulador aprobó el intento. No se movió dinero ni se acreditó un pago real." },
+          declined: { status: "simulated_rejected", code: "DEMO_INSUFFICIENT_FUNDS", reason: "Rechazo de prueba: fondos insuficientes en el medio simulado. No se movió dinero." },
+          timeout: { status: "simulated_pending", code: "DEMO_CONFIRMATION_TIMEOUT", reason: "Tiempo de confirmación agotado en el canal de prueba. El intento queda pendiente y no se vuelve a enviar." },
+        };
+        const outcome = outcomes[scenario as keyof typeof outcomes];
+        const result = await db.transaction(async client => {
+          // Lock the invoice in PostgreSQL so review and confirmation cannot race.
+          if (databaseMode === "postgres") await client.all("SELECT id FROM invoices WHERE id = ? AND user_id = ? FOR UPDATE", [String(invoice.id), user.id]);
+          const current = (await client.all("SELECT payload FROM invoices WHERE id = ? AND user_id = ?", [String(invoice.id), user.id]))[0];
+          if (!current || JSON.parse(String(current.payload)).reviewed === false) return { error: "Revisá los datos antes de confirmar.", status: 409 };
+          const key = (await client.all("SELECT * FROM demo_payments WHERE user_id = ? AND confirmation_key = ?", [user.id, input.confirmationKey as string]))[0];
+          if (key && key.invoice_id !== invoice.id) return { error: "Esta confirmación corresponde a otra factura.", status: 409 };
+          await client.run("INSERT INTO demo_payments (id, user_id, invoice_id, confirmation_key, created_at, status, reason, outcome_code, payment_method, scenario) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING", [randomBytes(16).toString("hex"), user.id, String(invoice.id), input.confirmationKey as string, new Date().toISOString(), outcome.status, outcome.reason, outcome.code, String(paymentMethod), String(scenario)]);
+          const savedKey = (await client.all("SELECT * FROM demo_payments WHERE user_id = ? AND confirmation_key = ?", [user.id, input.confirmationKey as string]))[0];
+          if (savedKey && savedKey.invoice_id !== invoice.id) return { error: "Esta confirmación corresponde a otra factura.", status: 409 };
+          const saved = (await client.all("SELECT demo_payments.*, invoices.payload FROM demo_payments JOIN invoices ON invoices.id = demo_payments.invoice_id WHERE invoice_id = ? AND demo_payments.user_id = ?", [String(invoice.id), user.id]))[0];
+          if (!saved) throw new Error("Payment record missing");
+          if (saved.scenario !== scenario || saved.payment_method !== paymentMethod) return { error: "El intento ya existe con otro medio o escenario. Consultá su estado en el historial.", status: 409 };
+          return { payment: paymentItem(saved), status: 200 };
+        });
+        return json(response, result.status, result.error ? { error: result.error } : { payment: result.payment });
       }
       if (path === "/api/auth/me" && method === "GET") return json(response, 200, { user });
       if (path === "/api/history" && method === "GET") {
-        const rows = db.prepare("SELECT * FROM consultations WHERE user_id = ? ORDER BY created_at DESC LIMIT 100").all(user.id);
+        const rows = await db.prepare("SELECT * FROM consultations WHERE user_id = ? ORDER BY created_at DESC LIMIT 100").all(user.id);
         return json(response, 200, { items: rows.map(historyItem) });
       }
       if (path === "/api/consultations" && method === "POST") {
@@ -204,7 +240,7 @@ const server = createServer(async (request, response) => {
         const information = await officialInformation();
         const id = randomBytes(16).toString("hex");
         const createdAt = new Date().toISOString();
-        db.prepare("INSERT INTO consultations VALUES (?, ?, ?, ?, ?)").run(id, user.id, lineLabel, createdAt, JSON.stringify(information));
+        await db.prepare("INSERT INTO consultations VALUES (?, ?, ?, ?, ?)").run(id, user.id, lineLabel, createdAt, JSON.stringify(information));
         return json(response, 201, { item: historyItem({ id, line_label: lineLabel, created_at: createdAt, information: JSON.stringify(information) }) });
       }
       return json(response, 404, { error: "No encontramos esa operación." });
@@ -222,4 +258,11 @@ const server = createServer(async (request, response) => {
   }
 });
 
-server.listen(port, "127.0.0.1", () => console.log(`Gestor de servicios disponible en ${origin}`));
+server.listen(port, production ? "0.0.0.0" : "127.0.0.1", () => console.log(`Gestor de servicios disponible en ${origin}`));
+
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.on(signal, () => {
+    server.close(() => { void db.close().then(() => process.exit(0)); });
+    setTimeout(() => process.exit(1), 10_000).unref();
+  });
+}

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="1000" viewBox="0 0 1400 1000">
+  <rect width="1400" height="1000" fill="white"/>
+  <g fill="#111111" font-family="Arial, sans-serif" font-size="52">
+    <text x="90" y="130" font-size="60" font-weight="bold">FACTURA DE PRUEBA</text>
+    <text x="90" y="260">Prestador: Edenor</text>
+    <text x="90" y="370">Cuenta: DEMO-001</text>
+    <text x="90" y="480">Total: ARS 12500,00</text>
+    <text x="90" y="590">Vencimiento: 2026-12-10</text>
+    <text x="90" y="780" font-size="36">Datos ficticios. Sin validez comercial.</text>
+  </g>
+</svg>

@@ -1,0 +1,89 @@
+import { spawn } from "node:child_process";
+import { mkdir, mkdtemp, readFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import assert from "node:assert/strict";
+
+const root = resolve(".local-data");
+await mkdir(root, { recursive: true });
+const directory = await mkdtemp(resolve(root, "regression-"));
+const base = "http://127.0.0.1:14317";
+const child = spawn(process.execPath, ["--experimental-strip-types", "apps/api/src/server.ts"], {
+  env: { ...process.env, PORT: "14317", NODE_ENV: "test", APP_ORIGIN: base, RENDER_EXTERNAL_URL: "", DATABASE_URL: "", DATA_DIRECTORY: directory, AI_PROVIDER: "ollama", OLLAMA_MODEL: "" },
+  stdio: ["ignore", "pipe", "pipe"],
+});
+let output = "";
+child.stdout.on("data", chunk => { output += chunk.toString(); });
+child.stderr.on("data", () => {});
+
+async function request(path, data, cookie, origin = base) {
+  const result = await fetch(base + path, {
+    method: data === undefined ? "GET" : "POST",
+    headers: { Origin: origin, ...(data === undefined ? {} : { "Content-Type": "application/json" }), ...(cookie ? { Cookie: cookie } : {}) },
+    body: data === undefined ? undefined : JSON.stringify(data),
+  });
+  return { status: result.status, cookie: result.headers.get("set-cookie")?.split(";")[0], body: await result.json() };
+}
+
+try {
+  for (let count = 0; count < 100 && !output.includes("disponible"); count += 1) {
+    if (child.exitCode !== null) throw new Error("El servidor de regresión no pudo iniciar.");
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.equal((await request("/api/health")).body.database, "sqlite");
+  assert.equal((await request("/api/payments")).status, 401);
+  const account = { email: "regression@example.test", password: "Prueba-segura-2026" };
+  const registered = await request("/api/auth/register", account);
+  assert.equal(registered.status, 201);
+  assert.equal((await request("/api/auth/register", account)).status, 409);
+  const logged = await request("/api/auth/login", account);
+  assert.equal(logged.status, 200);
+  const cookie = logged.cookie;
+  const analyzed = await request("/api/invoices/analyze", { text: "Prestador: Edenor\nCuenta: DEMO-001\nTotal: ARS 12500,00\nVencimiento: 2026-12-10" }, cookie);
+  assert.equal(analyzed.status, 201);
+  const payload = { invoiceId: analyzed.body.invoice.id, confirmationKey: "regression-confirmation-123" };
+  const payments = await Promise.all(Array.from({ length: 10 }, () => request("/api/payments", payload, cookie)));
+  assert.ok(payments.every(item => item.status === 200));
+  assert.equal(new Set(payments.map(item => item.body.payment.id)).size, 1);
+  assert.equal((await request("/api/payments", undefined, cookie)).body.items.length, 1);
+  const other = await request("/api/auth/register", { ...account, email: "other@example.test" });
+  assert.equal((await request("/api/payments", undefined, other.cookie)).body.items.length, 0);
+  assert.equal((await request("/api/payments", payload, other.cookie)).status, 404);
+  assert.equal((await request("/api/invoices/image", { dataUrl: "data:image/png;base64,ZmFrZQ==" }, cookie)).status, 422);
+  const png = await readFile("apps/web/public/factura-ejemplo.png");
+  const image = await request("/api/invoices/image", { dataUrl: `data:image/png;base64,${png.toString("base64")}` }, cookie);
+  assert.equal(image.status, 201);
+  assert.equal(image.body.reading.mode, "ocr");
+  assert.equal(image.body.fields.amountText, "12500,00");
+  assert.equal(image.body.fields.accountReference, "DEMO-001");
+  assert.equal((await request("/api/payments", { invoiceId: image.body.draftId, confirmationKey: "unreviewed-invoice-123" }, cookie)).status, 409);
+  assert.equal((await request("/api/invoices/review", { invoiceId: image.body.draftId, fields: image.body.fields }, other.cookie)).status, 404);
+  const correctedFields = { ...image.body.fields, provider: "Edenor corregido" };
+  const reviewed = await request("/api/invoices/review", { invoiceId: image.body.draftId, fields: correctedFields }, cookie);
+  assert.equal(reviewed.status, 200);
+  assert.equal(reviewed.body.invoice.amountCents, 1250000);
+  assert.equal(reviewed.body.invoice.provider, "Edenor corregido");
+  const success = await request("/api/payments", { invoiceId: reviewed.body.invoice.id, confirmationKey: "image-confirmation-123", scenario: "success", paymentMethod: "demo-debit" }, cookie);
+  assert.equal(success.body.payment.status, "simulated_succeeded");
+  assert.equal(success.body.payment.provider, "Edenor corregido");
+  const same = await request("/api/payments", { invoiceId: reviewed.body.invoice.id, confirmationKey: "image-confirmation-123", scenario: "success", paymentMethod: "demo-debit" }, cookie);
+  assert.equal(same.body.payment.id, success.body.payment.id);
+  assert.equal((await request("/api/invoices/review", { invoiceId: image.body.draftId, fields: correctedFields }, cookie)).status, 409);
+  const states = [];
+  for (const scenario of ["declined", "timeout"]) {
+    const invoice = await request("/api/invoices/review", { fields: image.body.fields }, cookie);
+    const result = await request("/api/payments", { invoiceId: invoice.body.invoice.id, confirmationKey: `scenario-${scenario}-123456`, scenario, paymentMethod: "demo-wallet" }, cookie);
+    assert.equal(result.status, 200);
+    assert.ok(result.body.payment.reason.length > 10);
+    states.push(result.body.payment.status);
+  }
+  assert.deepEqual(states, ["simulated_rejected", "simulated_pending"]);
+  const finalHistory = await request("/api/payments", undefined, cookie);
+  assert.equal(finalHistory.body.items.length, 4);
+  assert.ok(finalHistory.body.items.every(item => typeof item.reason === "string" && item.reason.length > 10));
+  assert.equal((await request("/api/auth/logout", {}, cookie, "https://other.example")).status, 403);
+  assert.equal((await request("/api/auth/logout", {}, cookie)).status, 200);
+  assert.equal((await request("/api/auth/me", undefined, cookie)).status, 401);
+  console.log(JSON.stringify({ result: "passed", database: "sqlite", concurrentConfirmations: 10, uniquePayments: 1, accountIsolation: true, csrf: true, logoutRevokesSession: true, imageOcr: true, scenarios: ["success", "declined", "timeout"], persistedAttempts: 4 }));
+} finally {
+  child.kill("SIGTERM");
+}

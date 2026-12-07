@@ -1,5 +1,7 @@
 # Gestor de servicios
 
+La preparación del despliegue gratuito con PostgreSQL está documentada en [docs/deployment.md](docs/deployment.md). El archivo `render.yaml` configura el servicio web; la base persistente y sus secretos se conectan desde Supabase y Render. El modo local mantiene SQLite.
+
 Proyecto de la segunda entrega del trabajo práctico de Inteligencia Artificial para Programadores. La aplicación permitirá consultar y gestionar servicios desde una interfaz sencilla. El primer recorrido de desarrollo será preparar y seguir una solicitud de baja de una línea móvil de Movistar.
 
 El piloto local ya permite crear una cuenta, ingresar, indicar una referencia de línea, consultar la ayuda pública oficial de Movistar y recuperar esa consulta desde un historial privado. El canal para tramitar bajas de Movistar desde una aplicación externa sigue pendiente de verificación.
@@ -20,7 +22,7 @@ El servidor escucha solo en loopback. Guarda usuarios, sesiones y consultas en `
 - El historial conserva la consulta del usuario y otra cuenta obtiene su historial vacío.
 - Una contraseña incorrecta devuelve HTTP 401.
 
-Esta ejecución registra una consulta de información. La app no consulta la cuenta de Movistar, no verifica una factura ni envía una baja. La información se extrae con reglas determinísticas de una fuente fija y permitida. La inferencia con un LLM, la lectura de foto/PDF y la ejecución de trámites siguen pendientes. Si la fuente deja de responder o cambia, el resultado queda marcado como no disponible.
+Esta ejecución registra una consulta de información. La app no consulta la cuenta de Movistar, no verifica una factura ni envía una baja. La información se extrae con reglas determinísticas de una fuente fija y permitida. La inferencia con un LLM, la lectura de PDF y la ejecución de trámites siguen pendientes. El recorrido principal ahora permite subir una imagen y leerla mediante OCR local. Si la fuente deja de responder o cambia, el resultado queda marcado como no disponible.
 
 ## Decisión de persistencia del piloto
 
@@ -28,9 +30,9 @@ SQLite permite ejecutar el piloto hoy sin instalar un servidor de base de datos 
 
 ## Factura y confirmación de prueba
 
-El nuevo bloque permite ingresar texto sintético de una factura, revisar prestador, cuenta, total y vencimiento, y confirmar un pago simulado. No cobra dinero, no consulta deuda real y no genera una acreditación del prestador. La fecha y el importe se interpretan del texto aportado, cuya veracidad no está comprobada. La confirmación repetida de la misma factura conserva el mismo pago de prueba y el historial se filtra por usuario.
+El recorrido principal permite subir una imagen PNG/JPEG, leer su texto con OCR local y corregir prestador, cuenta, total, moneda y vencimiento antes de simular un pago. No cobra dinero, no consulta deuda real y no genera una acreditación del prestador. La fecha y el importe se interpretan del texto aportado, cuya veracidad no está comprobada. La confirmación repetida de la misma factura conserva el mismo pago de prueba y el historial se filtra por usuario.
 
-`GET /api/ai/status` comprueba el servicio Ollama y sus modelos. Durante la verificación Ollama respondió con una lista vacía. Por eso el análisis efectivo usa reglas para el ejemplo de texto, y la interfaz lo informa expresamente. No se descargó ningún modelo ni se activó un servicio de pago.
+`GET /api/ai/status` comprueba el servicio Ollama y sus modelos. Durante la verificación Ollama respondió con una lista vacía. El adaptador LLM permanece sin modelo configurado. La lectura de imágenes usa Tesseract.js con datos de idioma español instalados como dependencia local. No se descargan modelos en cada consulta ni se envían imágenes a un proveedor externo. No se activó un servicio de pago.
 
 El adaptador está preparado para `OLLAMA_MODEL` o un proveedor remoto compatible con `chat/completions`, configurado con `AI_PROVIDER`, `AI_BASE_URL`, `AI_MODEL` y `AI_API_KEY` en el servidor. El archivo `.env.example` documenta esas opciones y no se carga automáticamente. Las credenciales nunca se entregan al navegador. Una configuración de nube deberá confirmar cuota gratuita y política de datos antes de activarse. Para esta prueba usar exclusivamente texto sintético.
 
@@ -38,7 +40,7 @@ Una respuesta de IA debe ser JSON con cuatro campos respaldados por subcadenas l
 
 Pruebas de este bloque: build, lectura de ARS 12.500 en 1.250.000 centavos, confirmación simulada y reintento con el mismo identificador, historial de un pago, historial vacío en otra cuenta, rechazo de factura ajena con 404 y entrega HTTP 200 de HTML y JavaScript. La inferencia real sigue bloqueada hasta configurar un modelo local o una credencial y modelo remoto autorizados.
 
-El despliegue cloud sigue pendiente. Ollama en loopback no será accesible desde un servidor remoto. SQLite necesita disco persistente; un hosting efímero exige migrar la persistencia antes de publicarlo. Ningún repositorio remoto ni hosting fue creado en este bloque.
+El despliegue cloud sigue pendiente. El código está publicado en GitHub. La producción exige DATABASE_URL y usa PostgreSQL. La conexión Supabase y la permanencia después de un redespliegue todavía requieren prueba con credenciales configuradas en servidor. Ollama en loopback no será accesible desde Render.
 
 ## Organización del código
 
@@ -123,3 +125,13 @@ Los commits reflejarán trabajo realizado y comprobado. Publicar el repositorio 
 - Los logs excluyen documentos, credenciales e identificadores personales completos.
 
 Los datos y las consultas de prueba están excluidos de Git. El repositorio local conserva hitos de desarrollo reales y todavía no tiene publicación remota. Antes de publicar deberán completarse las pruebas de interfaz con usuarios, recuperación de cuenta, HTTPS y los controles operativos del despliegue.
+
+## Imagen, OCR y simulador
+
+La imagen se valida por MIME, firma decodificable, tamaño máximo de 4 MB y 12 megapíxeles. Sharp vuelve a codificarla sin metadatos antes de enviarla al worker OCR local. Solo se permite un OCR simultáneo, con timeout de reconocimiento de 30 segundos. Los buffers se limpian y el worker se termina al finalizar o fallar. El archivo original no se escribe en disco ni se incluye en logs.
+
+El OCR devuelve texto real y propone campos con evidencia. Los campos que no reconoce quedan vacíos. La persona debe revisar y guardar los datos antes de confirmar. Si la lectura falla o el lector está ocupado, la interfaz comunica el motivo y ofrece carga manual explícita. PDF sigue pendiente. La referencia de prueba se puede descargar en `/factura-ejemplo.png`; el SVG de origen está en `tests/fixtures/invoice.svg`.
+
+El simulador admite medio ficticio billetera o débito y escenarios aprobada, rechazada por fondos insuficientes o pendiente por falta de confirmación. Guarda factura revisada, intento, estado y motivo. Una misma factura conserva un solo intento; cambiar medio o escenario después de confirmar devuelve conflicto. El historial permite consultar el resultado incierto sin reenviar. Ningún escenario representa una acreditación financiera real.
+
+La prueba integral `node scripts/smoke-test.mjs` cubre imagen válida e inválida, OCR real, revisión, estados y motivos, persistencia, diez confirmaciones concurrentes, aislamiento entre cuentas, CSRF y cierre de sesión. En esta máquina, la imagen ficticia se leyó en aproximadamente 687 ms con confianza 94 y RSS observada de 171 MB al terminar. La memoria máxima y el rendimiento en Render no fueron medidos.
