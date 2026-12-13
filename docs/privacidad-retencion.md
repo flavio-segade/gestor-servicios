@@ -1,6 +1,6 @@
 # Política de retención y eliminación de boletas
 
-Estado: controles implementados y probados localmente el 13 de diciembre de 2026. El despliegue público y su ejecución sobre Supabase requieren verificación separada.
+Estado: controles implementados, publicados y verificados en Render y Supabase el 13 de diciembre de 2026. Las condiciones de respaldos y de proveedores externos conservan los límites indicados en este documento.
 
 ## Finalidad y fundamento
 
@@ -52,7 +52,7 @@ Implementado: cada lectura de archivo se ejecuta en un proceso separado, con lí
 
 Implementado: purga transaccional de borradores vencidos, historial resuelto y consultas antiguas, con índices de vencimiento. En PostgreSQL el proceso utiliza bloqueo transaccional y bloquea las facturas candidatas, compartiendo el orden de acceso con la confirmación de operaciones. En SQLite las transacciones se serializan. No se crean archivos temporales de boletas en disco, por lo que no se habilita un directorio ni un barrido de archivos huérfanos.
 
-Pendiente externo: comprobar la ejecución en Render/PostgreSQL, la configuración de respaldos y registros del alojamiento y las condiciones de conservación del OCR externo. Pendiente organizativo: canal de derechos, identidad del responsable y procedimiento de restauración para supresiones individuales.
+Verificado en Render/PostgreSQL: despliegue del código, migración, barrido al inicio, barrido periódico y eliminación/conservación de los seis casos ficticios detallados abajo. Pendiente externo: la configuración de respaldos y la retención de registros del alojamiento y las condiciones de conservación del OCR externo. Pendiente organizativo: canal de derechos, identidad del responsable y procedimiento de restauración para supresiones individuales.
 
 ## Pruebas reproducibles
 
@@ -67,6 +67,29 @@ La regresión general pasó para lectura PNG/PDF/DOCX, comprobantes privados, ai
 Verificación adicional en navegador con cuenta y factura ficticias: carga de imagen, lectura OCR, cancelación con desaparición de la vista previa, aceptación sin foto ni texto OCR, regreso al paso anterior manteniendo editables los campos extraídos, descarte al entrar al historial y cierre de sesión durante una lectura. En los estados posteriores se comprobó la ausencia de la imagen y del control de texto OCR en el documento visible. Esto comprueba la interfaz; no es una medición de sobrescritura física de memoria.
 
 Para repetir la comprobación visual, compilar y ejecutar `node --experimental-strip-types scripts/retention-ui-test-server.mjs`. Abrir `http://127.0.0.1:14318` y utilizar la cuenta ficticia `privacy-ui@example.invalid` con contraseña de prueba `Prueba-local-2030`. El entorno solo escucha en localhost y crea una base aislada. Usar la factura ficticia del enlace de la aplicación. Escribir `stop` en la terminal para detenerlo y eliminar su directorio temporal. Estas credenciales son públicas de prueba y no corresponden a la aplicación real.
+
+## Evidencia de despliegue e integración real
+
+El commit funcional [8540016](https://github.com/flavio-segade/gestor-servicios/commit/8540016a3adf2e8b8b9576ae0eac70db3abb921e) se publicó en `master`. Render confirmó el despliegue automático en estado Live, con una compilación de 40,2 segundos. La aplicación pública es https://gestor-servicios.onrender.com.
+
+La consulta de `gestor_servicios.schema_migrations` en Supabase confirmó la migración `006`, aplicada a las `2026-12-13T17:52:21.422Z`. El endpoint público de salud confirmó `database: "postgres"` y la primera ejecución de retención a las `17:52:21.491Z` del mismo día.
+
+Se crearon seis facturas ficticias a las `2026-12-13T17:58:56.178937Z`, asociadas únicamente al identificador técnico `retention-check-8540016`. La cuenta está inhabilitada para autenticación práctica: requiere verificación que no se emitió y su hash no tiene una contraseña conocida. No se utilizaron identidades, boletas, medios de pago ni operaciones reales. Antes del barrido se comprobó que existían las seis facturas y sus cuatro operaciones asociadas.
+
+El barrido periódico terminó correctamente a las `2026-12-13T18:02:21.577Z`. La consulta posterior en Supabase devolvió `passed = true` para los seis casos:
+
+- `expired-draft`: borrador de 25 horas eliminado.
+- `expired-terminal`: factura y operación resuelta de 91 días eliminadas, respetando las dependencias.
+- `fresh-draft`: borrador reciente conservado.
+- `preserved-pending`: factura y operación pendiente de 91 días conservadas.
+- `preserved-unknown`: factura y operación con estado desconocido conservadas.
+- `preserved-recent-action`: factura de 91 días con una operación de una hora conservada.
+
+La eliminación fue realizada por el proceso de la aplicación desplegada, sin ejecutar una eliminación manual de las filas de prueba. Los casos conservados permanecen aislados bajo la cuenta ficticia como evidencia de integración. No aparecen en el historial de cuentas reales. La limpieza posterior de estas evidencias debe limitarse a ese identificador técnico y coordinarse como mantenimiento; no forma parte de la purga de operaciones pendientes.
+
+Los archivos `scripts/retention-supabase-fixtures.sql` y `scripts/retention-supabase-check.sql` contienen la preparación reproducible y la consulta de verificación. Ejecutar la preparación solo una vez por prueba: volver a ejecutarla después del barrido recrearía los casos eliminados. La consulta de verificación es de solo lectura y no consulta cuentas reales.
+
+`node scripts/verify-public-retention.mjs` comprueba la aplicación publicada y su última ejecución. Admite una fecha ISO como argumento para esperar hasta dos minutos una ejecución posterior a esa fecha. Esta consulta pública complementa la comprobación de filas en Supabase; no la reemplaza. Todos los horarios de esta evidencia están expresados en UTC.
 
 ## Criterios de aceptación
 
