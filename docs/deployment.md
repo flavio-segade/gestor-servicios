@@ -24,6 +24,8 @@ Los planes gratuitos pueden dormir o pausar recursos y tienen cuotas. Verificar 
 
 ## Comprobaciones y límites
 
+El servidor ejecuta la [purga de retención](privacidad-retencion.md) antes de escuchar y cada cinco minutos mientras permanece activo. Los borradores vencen a las 24 horas y el historial resuelto a los 90 días. Las operaciones pendientes o con estado desconocido se conservan para conciliación. Revisar los eventos `retention_purge` y `retention_purge_failed` después de desplegar y de restaurar una base. Un alojamiento suspendido no ejecuta tareas hasta recuperar su ejecución. La prueba local reproducible es `npm run test:retention`; no sustituye la validación sobre PostgreSQL ni la revisión de respaldos del proveedor.
+
 Sin `DATABASE_URL` se conserva SQLite para el trabajo local. La creación de cuenta y sesión es transaccional. La confirmación de pago simulado usa restricciones únicas y un insert tolerante a conflictos para que confirmaciones concurrentes recuperen un solo registro. El piloto mantiene exactamente su alcance: no cobra dinero ni envía bajas.
 
 `node scripts/smoke-test.mjs` ejecuta una regresión aislada con SQLite. La conexión PostgreSQL real y la permanencia después de redesplegar deben comprobarse cuando las variables estén disponibles. Las cuentas locales no se copian automáticamente a Supabase.

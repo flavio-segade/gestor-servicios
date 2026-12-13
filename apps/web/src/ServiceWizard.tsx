@@ -55,6 +55,7 @@ export default function ServiceWizard() {
   const attempt = useRef<{ confirmationKey: string; paymentMethod: string; scenario: string } | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const readingRequest = useRef<AbortController | null>(null);
   const service = catalog?.services.find(item => item.id === serviceId);
   const company = service?.companies.find(item => item.id === companyId);
   const companyName = companyId === 'other' ? otherCompany.trim() : company?.label || '';
@@ -73,10 +74,21 @@ export default function ServiceWizard() {
     return () => URL.revokeObjectURL(url);
   }, [file]);
   useEffect(() => { heading.current?.focus(); }, [step, view]);
+  useEffect(() => () => { readingRequest.current?.abort(); readingRequest.current = null; }, []);
+
+  function discardSource() {
+    readingRequest.current?.abort(); readingRequest.current = null;
+    setFile(null); setPreview('');
+    if (fileInput.current) fileInput.current.value = '';
+  }
 
   function clearDocument() {
+    discardSource();
     setDraft(null); setInvoice(null); setFile(null); setFields({ ...blankFields, provider: companyName }); setResult(null); attempt.current = null; setError(''); setMessage('');
     if (fileInput.current) fileInput.current.value = '';
+  }
+  function cancelReading() {
+    discardSource(); setDraft(null); setBusy(false); setMessage('Lectura cancelada. Podés seleccionar otro archivo o completar los datos a mano.');
   }
   function startAgain() {
     clearDocument(); setStep(1); setView('wizard'); setServiceId(''); setCompanyId(''); setOtherCompany(''); setCompanySearch(''); setManual(false); setScenario('success'); setPaymentMethod('demo-wallet');
@@ -84,32 +96,36 @@ export default function ServiceWizard() {
   function back() { if (busy || attempt.current) return; setError(''); setMessage(''); if (step <= 4) clearDocument(); setStep(previous => Math.max(1, previous - 1)); }
   async function showHistory() {
     setBusy(true); setError(''); setMessage('');
-    try { setItems((await api<{ items: ActionRecord[] }>('/actions/history')).items); setView('history'); }
+    try { setItems((await api<{ items: ActionRecord[] }>('/actions/history')).items); clearDocument(); setStep(1); setView('history'); }
     catch (failure) { setError(failure instanceof Error ? failure.message : 'No pudimos cargar el historial.'); }
     finally { setBusy(false); }
   }
   function chooseFile(next: File | null) {
     setDraft(null); setInvoice(null); setFile(null); setError(''); setMessage(''); setFields({ ...blankFields, provider: companyName });
-    if (!next) return;
-    if (/\.doc$/i.test(next.name)) { setError('El formato DOC antiguo no es compatible. Convertí el archivo a PDF o DOCX, o completá los datos a mano.'); return; }
-    if (!/\.(png|jpe?g|pdf|docx)$/i.test(next.name)) { setError('Elegí un archivo JPG, PNG, PDF o DOCX.'); return; }
-    if (next.size === 0 || next.size > 4 * 1024 * 1024) { setError('El archivo debe tener contenido y pesar hasta 4 MB.'); return; }
+    if (!next) { discardSource(); return; }
+    if (/\.doc$/i.test(next.name)) { discardSource(); setError('El formato DOC antiguo no es compatible. Convertí el archivo a PDF o DOCX, o completá los datos a mano.'); return; }
+    if (!/\.(png|jpe?g|pdf|docx)$/i.test(next.name)) { discardSource(); setError('Elegí un archivo JPG, PNG, PDF o DOCX.'); return; }
+    if (next.size === 0 || next.size > 4 * 1024 * 1024) { discardSource(); setError('El archivo debe tener contenido y pesar hasta 4 MB.'); return; }
     setFile(next);
   }
   async function readDocument(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); if (!file) return;
     setBusy(true); setError('');
+    const controller = new AbortController(); readingRequest.current = controller;
     try {
-      const value = await api<Draft>('/documents/read', { dataUrl: await fileData(file), selection });
+      const dataUrl = await fileData(file);
+      if (controller.signal.aborted) return;
+      const value = await api<Draft>('/documents/read', { dataUrl, selection }, controller.signal);
+      if (controller.signal.aborted) return;
       setDraft(value); setFields({ ...blankFields, ...value.fields, provider: companyName });
-    } catch (failure) { setError(failure instanceof Error ? failure.message : 'No pudimos leer el archivo. Podés cargar los datos a mano.'); }
-    finally { setBusy(false); }
+    } catch (failure) { if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : 'No pudimos leer el archivo. Podés cargar los datos a mano.'); }
+    finally { if (readingRequest.current === controller) { readingRequest.current = null; setBusy(false); } }
   }
   async function review(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); setBusy(true); setError('');
     try {
       const value = await api<{ invoice: Invoice }>('/actions/review', { ...(draft ? { draftId: draft.draftId } : {}), selection, fields: { ...fields, provider: companyName } });
-      setInvoice(value.invoice); attempt.current = null; setStep(5);
+      discardSource(); setDraft(previous => previous ? { ...previous, text: '' } : null); setInvoice(value.invoice); attempt.current = null; setStep(5);
     } catch (failure) { setError(failure instanceof Error ? failure.message : 'Revisá los datos antes de continuar.'); }
     finally { setBusy(false); }
   }
@@ -153,7 +169,7 @@ export default function ServiceWizard() {
         {step === 3 && <><label htmlFor="company-search">Buscar empresa</label><div className="search-field"><span aria-hidden="true">⌕</span><input id="company-search" value={companySearch} onChange={event => setCompanySearch(event.target.value)} placeholder="Escribí el nombre de la empresa" /></div><div className="company-options">{service?.companies.filter(item => item.label.toLocaleLowerCase('es').includes(companySearch.toLocaleLowerCase('es')) || item.id === 'other').map(item => <button className={`choice-card ${companyId === item.id ? 'selected' : ''}`} key={item.id} aria-pressed={companyId === item.id} onClick={() => { setCompanyId(item.id); clearDocument(); }}><strong>{item.label}</strong></button>)}</div>{companyId === 'other' && <><label htmlFor="other-company">Nombre de la empresa</label><input id="other-company" required maxLength={80} value={otherCompany} onChange={event => setOtherCompany(event.target.value)} /></>}<button className="primary-button" disabled={!companyId || !companyName} onClick={() => { clearDocument(); setFields({ ...blankFields, provider: companyName }); setStep(4); }}>Continuar</button></>}
         {step === 4 && <>
           <div className="input-mode"><button type="button" className={!manual ? 'selected' : ''} aria-pressed={!manual} disabled={busy} onClick={() => { setManual(false); clearDocument(); }}>Adjuntar documento</button><button type="button" className={manual ? 'selected' : ''} aria-pressed={manual} disabled={busy} onClick={() => { setManual(true); clearDocument(); }}>Completar a mano</button></div>
-          {!manual && <form onSubmit={event => void readDocument(event)}><label htmlFor="service-document">Factura o documento</label><input ref={fileInput} id="service-document" type="file" accept="image/png,image/jpeg,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.docx" disabled={busy} onChange={event => chooseFile(event.target.files?.[0] || null)} aria-describedby="document-help" /><p id="document-help" className="field-help">JPG, PNG, PDF o DOCX. Hasta 4 MB. El DOC antiguo requiere conversión. El archivo se procesa temporalmente.</p><a href="/factura-ejemplo.png" download="factura-ejemplo.png">Descargar una factura ficticia de ejemplo</a>{preview && <img className="invoice-preview" src={preview} alt="Vista previa del documento seleccionado" />}<button className="primary-button" disabled={!file || busy} type="submit">{busy ? 'Leyendo el documento…' : 'Leer datos del documento'}</button></form>}
+          {!manual && <form onSubmit={event => void readDocument(event)}><label htmlFor="service-document">Factura o documento</label><input ref={fileInput} id="service-document" type="file" accept="image/png,image/jpeg,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.docx" disabled={busy} onChange={event => chooseFile(event.target.files?.[0] || null)} aria-describedby="document-help" /><p id="document-help" className="field-help">JPG, PNG, PDF o DOCX. Hasta 4 MB. El DOC antiguo requiere conversión. El archivo se procesa en memoria y no se guarda. La vista previa y el texto leído se eliminan al aceptar los datos o abandonar la gestión.</p><a href="/factura-ejemplo.png" download="factura-ejemplo.png">Descargar una factura ficticia de ejemplo</a>{preview && <img className="invoice-preview" src={preview} alt="Vista previa del documento seleccionado" />}<button className="primary-button" disabled={!file || busy} type="submit">{busy ? 'Leyendo el documento…' : 'Leer datos del documento'}</button>{busy && readingRequest.current && <button className="quiet-button" type="button" onClick={cancelReading}>Cancelar lectura</button>}</form>}
           {draft && <div className="notice" role="status"><strong>{draft.reading.mode === 'manual' ? 'Completá los datos a mano' : draft.reading.mode === 'ocr' ? 'Texto reconocido en el documento' : 'Texto extraído del documento'}</strong><p>{draft.reading.message}</p>{draft.reading.confidence !== undefined && <span>Puntuación orientativa de lectura: {draft.reading.confidence}/100. Revisá los números y las fechas contra la factura.</span>}</div>}
           {draft?.text && <details className="ocr-evidence"><summary>Ver texto leído</summary><pre>{draft.text}</pre></details>}
           {(manual || draft) && <form onSubmit={event => void review(event)}><fieldset className="invoice-fields" disabled={busy}><legend>Revisá y completá</legend><label htmlFor="selected-provider">Empresa seleccionada</label><input id="selected-provider" value={companyName} readOnly aria-describedby="provider-help" /><p className="field-help" id="provider-help">Para cambiar la empresa, volvé al paso anterior.</p><label htmlFor="account-reference">{serviceId === 'mobile' ? 'Número o referencia de la línea' : 'Número de cliente o cuenta'}</label><input id="account-reference" required maxLength={120} value={fields.accountReference} onChange={event => setFields({ ...fields, accountReference: event.target.value })} />

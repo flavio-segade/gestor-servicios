@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { database as db, databaseMode } from "./database.ts";
 import { actions, services, validateSelection } from "../../../packages/contracts/src/catalog.ts";
 import { validateReview } from "./image-invoice.ts";
-import { readDocument } from "./documents.ts";
+import { readDocumentIsolated } from "./document-reader.ts";
 import { recoveryEmailConfigured, sendAccountEmail } from "./recovery.ts";
 
 type User = { id: string; email: string; emailVerified?: boolean };
@@ -15,7 +15,7 @@ function sameProvider(left: string, right: string) {
   return normalize(left) === normalize(right);
 }
 
-export async function handleServiceActions(path: string, method: string, user: User, input: Input): Promise<Reply | null> {
+export async function handleServiceActions(path: string, method: string, user: User, input: Input, signal?: AbortSignal): Promise<Reply | null> {
   const ok = (body: unknown, status = 200): Reply => ({ status, body });
   if (path === "/api/catalog" && method === "GET") return ok({ actions, services });
   if (path === "/api/documents/read" && method === "POST") {
@@ -23,8 +23,9 @@ export async function handleServiceActions(path: string, method: string, user: U
     try { selection = validateSelection(input.selection); }
     catch (error) { return ok({ error: (error as Error).message }, 422); }
     let result;
-    try { result = await readDocument(input.dataUrl); }
+    try { const data = input.dataUrl; delete input.dataUrl; result = await readDocumentIsolated(data, signal); }
     catch (error) { return ok({ error: (error as Error).message }, 422); }
+    if (signal?.aborted) return ok({ error: "La lectura fue cancelada." }, 422);
     if (result.fields.provider && !sameProvider(result.fields.provider, selection.provider)) return ok({ error: `El documento indica ${result.fields.provider}, pero elegiste ${selection.provider}. Volvé a elegir la empresa o revisá el documento.` }, 422);
     const id = randomBytes(16).toString("hex");
     const fields = { ...result.fields, provider: selection.provider };

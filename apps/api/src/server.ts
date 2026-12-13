@@ -5,7 +5,9 @@ import { readFile } from "node:fs/promises";
 import { resolve, extname } from "node:path";
 import { aiStatus, analyzeInvoice } from "./invoice.ts";
 import { database as db, databaseMode } from "./database.ts";
-import { readInvoiceImage, validateReview } from "./image-invoice.ts";
+import { validateReview } from "./image-invoice.ts";
+import { readDocumentIsolated } from "./document-reader.ts";
+import { startRetention, retentionStatus } from "./retention.ts";
 import { recoveryEmailConfigured, sendRecoveryEmail, resetPassword } from "./recovery.ts";
 import { getVerificationPolicy, verifyEmail, sendVerificationEmail, verificationEmailConfigured } from "./verification.ts";
 import { handleServiceActions } from "./service-actions.ts";
@@ -106,6 +108,8 @@ function paymentItem(row: Record<string, unknown>) {
 }
 
 const server = createServer(async (request, response) => {
+  const processing = new AbortController();
+  response.once("close", () => { if (!response.writableEnded) processing.abort(); });
   const started = performance.now();
   const path = new URL(request.url || "/", origin).pathname;
   const method = request.method || "GET";
@@ -126,7 +130,7 @@ const server = createServer(async (request, response) => {
       if (limits.size > 500) for (const [key, value] of limits) if (value.until <= Date.now()) limits.delete(key);
     }
     if (path === "/api/health" && method === "GET") {
-      try { await db.health(); return json(response, 200, { status: "ok", database: databaseMode }); }
+      try { await db.health(); return json(response, 200, { status: "ok", database: databaseMode, retention: retentionStatus() }); }
       catch { return json(response, 503, { error: "La base de datos no está disponible." }); }
     }
     if (path === "/api/auth/recovery" && method === "POST") {
@@ -205,14 +209,15 @@ const server = createServer(async (request, response) => {
       if (!user) return json(response, 401, { error: "Ingresá a tu cuenta para continuar." });
       if (["/api/catalog", "/api/documents/read", "/api/actions/review", "/api/actions/history", "/api/actions"].includes(path) || /^\/api\/receipts\//.test(path)) {
         const input = method === "POST" ? await body(request) : {};
-        const result = await handleServiceActions(path, method, user, input);
+        const result = await handleServiceActions(path, method, user, input, processing.signal);
         if (result) return json(response, result.status, result.body);
       }
       if (path === "/api/invoices/image" && method === "POST") {
         const input = await body(request);
         let result;
-        try { result = await readInvoiceImage(input.dataUrl); }
+        try { const data = input.dataUrl; delete input.dataUrl; result = await readDocumentIsolated(data, processing.signal); }
         catch (error) { return json(response, 422, { error: (error as Error).message }); }
+        if (processing.signal.aborted) return;
         const id = randomBytes(16).toString("hex");
         await db.prepare("INSERT INTO invoices VALUES (?, ?, ?, ?)").run(id, user.id, JSON.stringify({ reviewed: false, fields: result.fields, reading: result.reading }), new Date().toISOString());
         return json(response, 201, { draftId: id, ...result });
@@ -315,10 +320,12 @@ const server = createServer(async (request, response) => {
   }
 });
 
+const stopRetention = await startRetention();
 server.listen(port, production ? "0.0.0.0" : "127.0.0.1", () => console.log(`Gestor de servicios disponible en ${origin}`));
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => {
+    stopRetention();
     server.close(() => { void db.close().then(() => process.exit(0)); });
     setTimeout(() => process.exit(1), 10_000).unref();
   });

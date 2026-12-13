@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "tsc --noEmit && vite build",
+    "test:retention": "node --experimental-strip-types scripts/retention-test.mjs",
     "start": "node --experimental-strip-types apps/api/src/server.ts"
   },
   "dependencies": {

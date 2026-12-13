@@ -22,11 +22,11 @@ function responseError(response: Response) {
   return new ApiError(`${description} (HTTP ${response.status})${reference ? ` Referencia: ${reference}.` : ''}`, { status: response.status, reference });
 }
 
-export async function apiRequest<T>(path: string, data?: unknown): Promise<T> {
+export async function apiRequest<T>(path: string, data?: unknown, signal?: AbortSignal): Promise<T> {
   let response: Response;
   try {
     response = await fetch(`/api${path}`, {
-      credentials: 'same-origin', signal: AbortSignal.timeout(path === '/documents/read' ? 90_000 : 20_000),
+      credentials: 'same-origin', signal: AbortSignal.any([AbortSignal.timeout(path === '/documents/read' ? 125_000 : 20_000), ...(signal ? [signal] : [])]),
       ...(data === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }),
     });
   } catch (failure) {
