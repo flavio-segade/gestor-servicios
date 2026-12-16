@@ -8,6 +8,10 @@ import { recoveryEmailConfigured, sendAccountEmail } from "./recovery.ts";
 
 type User = { id: string; email: string; emailVerified?: boolean };
 type Input = Record<string, unknown>;
+function isMovistarMobileCancellation(selection: ReturnType<typeof validateSelection>) {
+  return selection.action === "cancellation" && selection.service === "mobile" && selection.companyId === "movistar";
+}
+
 type Reply = { status: number; body: unknown };
 const receiptEmailLimits = new Map<string, { count: number; until: number }>();
 
@@ -27,7 +31,7 @@ export async function handleServiceActions(path: string, method: string, user: U
     try { const data = input.dataUrl; delete input.dataUrl; result = await readDocumentIsolated(data, signal, undefined, input.onlineConsent === true); }
     catch (error) { return ok({ error: (error as Error).message }, 422); }
     if (signal?.aborted) return ok({ error: "La lectura fue cancelada." }, 422);
-    if ("providerDetected" in result && result.providerDetected && !sameProvider(result.providerDetected, selection.provider)) return ok({ error: "La empresa le�da no coincide con la seleccionada. Revis� el documento o eleg� otra empresa." }, 422);
+    if ("providerDetected" in result && result.providerDetected && !sameProvider(result.providerDetected, selection.provider)) return ok({ error: "La empresa le�da no coincide con la seleccionada. Revis� el documento o eleg� otra empresa." }, 422);
     if ("model" in result.reading) console.info(JSON.stringify({ event: "document_read", provider: "google", ...result.reading, message: undefined }));
     if (result.fields.provider && !sameProvider(result.fields.provider, selection.provider)) return ok({ error: `El documento indica ${result.fields.provider}, pero elegiste ${selection.provider}. Volvé a elegir la empresa o revisá el documento.` }, 422);
     const id = randomBytes(16).toString("hex");
@@ -41,8 +45,12 @@ export async function handleServiceActions(path: string, method: string, user: U
     catch (error) { return ok({ error: (error as Error).message }, 422); }
     const fields = input.fields as Record<string, unknown> | undefined;
     if (!fields || fields.provider !== selection.provider) return ok({ error: "La empresa del formulario debe coincidir con la que elegiste en el paso anterior." }, 422);
-    const account = typeof fields.accountReference === "string" ? fields.accountReference.trim() : "";
+    let account = typeof fields.accountReference === "string" ? fields.accountReference.trim() : "";
     if (!account || account.length > 120 || /[\u0000-\u001f]/.test(account)) return ok({ error: "Ingresá una referencia de cuenta válida." }, 422);
+    if (isMovistarMobileCancellation(selection)) {
+      account = account.replace(/[ ()-]/g, "");
+      if (!/^[1-9][0-9]{9}$/.test(account)) return ok({ error: "Ingresá los 10 dígitos de la línea con código de área, sin 0 ni 15." }, 422);
+    }
     let data;
     try { data = selection.action === "payment" ? validateReview(fields) : { provider: selection.provider, accountReference: account, currency: "ARS", reviewed: true }; }
     catch (error) { return ok({ error: (error as Error).message }, 422); }
@@ -76,9 +84,9 @@ export async function handleServiceActions(path: string, method: string, user: U
   }
   if (path === "/api/actions" && method === "POST") {
     if (typeof input.invoiceId !== "string" || typeof input.confirmationKey !== "string" || !/^[a-zA-Z0-9-]{16,80}$/.test(input.confirmationKey)) return ok({ error: "Revisá los datos antes de confirmar." }, 422);
-    const scenario = input.scenario || "success";
+    const requestedScenario = input.scenario || "success";
     const method = input.paymentMethod || "demo-wallet";
-    if (!["success", "declined", "timeout"].includes(String(scenario)) || !["demo-wallet", "demo-debit"].includes(String(method))) return ok({ error: "Elegí opciones de prueba válidas." }, 422);
+    if (!["success", "declined", "timeout"].includes(String(requestedScenario)) || !["demo-wallet", "demo-debit"].includes(String(method))) return ok({ error: "Elegí opciones de prueba válidas." }, 422);
     return db.transaction(async client => {
       if (databaseMode === "postgres") await client.all("SELECT id FROM invoices WHERE id = ? AND user_id = ? FOR UPDATE", [input.invoiceId as string, user.id]);
       const row = (await client.all("SELECT payload FROM invoices WHERE id = ? AND user_id = ?", [input.invoiceId as string, user.id]))[0];
@@ -86,12 +94,14 @@ export async function handleServiceActions(path: string, method: string, user: U
       const invoice = JSON.parse(String(row.payload));
       if (!invoice.reviewed || !invoice.selection) return ok({ error: "Completá la revisión de esta gestión antes de confirmar." }, 409);
       const selection = validateSelection(invoice.selection);
+      const mobileCancellation = isMovistarMobileCancellation(selection);
+      const scenario = mobileCancellation ? "success" : requestedScenario;
       const key = (await client.all("SELECT invoice_id FROM service_actions WHERE user_id = ? AND confirmation_key = ?", [user.id, input.confirmationKey as string]))[0];
       if (key && key.invoice_id !== input.invoiceId) return ok({ error: "Esta referencia ya corresponde a otra gestión." }, 409);
       const id = randomBytes(16).toString("hex");
       const isPayment = selection.action === "payment";
       const status = scenario === "declined" ? "rejected" : scenario === "timeout" ? "pending" : "prepared";
-      const reason = scenario === "declined" ? (isPayment ? "El canal de prueba rechazó el pago por fondos insuficientes." : "El canal de prueba rechazó la solicitud. Revisá los datos y prepará una nueva gestión.") : scenario === "timeout" ? "El canal de prueba no confirmó la operación. Conservamos la referencia sin reenviar." : isPayment ? "Pago de prueba registrado correctamente. No se movió dinero ni se acreditó una factura real." : selection.action === "cancellation" ? "Solicitud de baja preparada en el entorno de prueba. No se envió al prestador ni se canceló el servicio." : "Consulta de planes preparada. No se contrataron planes ni se verificaron ofertas comerciales.";
+      const reason = scenario === "declined" ? (isPayment ? "El canal de prueba rechazó el pago por fondos insuficientes." : "El canal de prueba rechazó la solicitud. Revisá los datos y prepará una nueva gestión.") : scenario === "timeout" ? "El canal de prueba no confirmó la operación. Conservamos la referencia sin reenviar." : isPayment ? "Pago de prueba registrado correctamente. No se movió dinero ni se acreditó una factura real." : selection.action === "cancellation" ? (mobileCancellation ? "Solicitud guardada en Mi historial. Todavía no se envió a Movistar." : "Solicitud de baja preparada en el entorno de prueba. No se envió al prestador ni se canceló el servicio.") : "Consulta de planes preparada. No se contrataron planes ni se verificaron ofertas comerciales.";
       const item = { id, receiptId: id, action: selection.action, provider: selection.provider, service: selection.service, accountReference: invoice.accountReference, amountCents: invoice.amountCents, currency: "ARS", status, reason, createdAt: new Date().toISOString(), scenario, paymentMethod: String(method), environment: "test" };
       await client.run("INSERT INTO service_actions VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING", [id, user.id, input.invoiceId as string, input.confirmationKey as string, JSON.stringify(item), item.createdAt]);
       const savedKey = (await client.all("SELECT invoice_id FROM service_actions WHERE user_id = ? AND confirmation_key = ?", [user.id, input.confirmationKey as string]))[0];

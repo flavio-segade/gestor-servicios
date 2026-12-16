@@ -135,6 +135,24 @@ try {
     assert.equal(mail.status, 200);
     assert.equal(mail.body.deliveryConfigured, false);
   }
+  const mobileCancellation = { action: "cancellation", service: "mobile", companyId: "movistar" };
+  const reviewLine = accountReference => request("/api/actions/review", {
+    selection: mobileCancellation, fields: { provider: "Movistar", accountReference },
+  }, cookie);
+  assert.equal((await reviewLine("123")).status, 422);
+  const lineReview = await reviewLine("(11) 0000-0000");
+  assert.equal(lineReview.status, 200, JSON.stringify(lineReview.body));
+  assert.equal(lineReview.body.invoice.accountReference, "1100000000");
+  const cancellationData = {
+    invoiceId: lineReview.body.invoice.id, confirmationKey: "movistar-mobile-cancellation", scenario: "timeout",
+  };
+  const prepared = await request("/api/actions", cancellationData, cookie);
+  assert.equal(prepared.status, 200);
+  assert.equal(prepared.body.action.status, "prepared");
+  assert.match(prepared.body.action.reason, /no se envió a Movistar/);
+  assert.equal((await request("/api/actions", cancellationData, cookie)).body.action.id, prepared.body.action.id);
+  actionIds.push(prepared.body.action.id);
+
   const history = await request("/api/actions/history", undefined, cookie);
   assert.equal(history.status, 200);
   assert.ok(actionIds.every(id => history.body.items.some(item => item.id === id)));
