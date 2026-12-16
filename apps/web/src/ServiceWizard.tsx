@@ -5,12 +5,12 @@ import { apiRequest as api } from './api';
 type ActionKind = 'payment' | 'cancellation' | 'plans';
 interface Company { id: string; label: string }
 interface Service { id: string; label: string; companies: Company[] }
-interface Catalog { services: Service[]; actions: { id: ActionKind; label: string }[] }
+interface Catalog { documentReader?: { provider: string; enabled: boolean; requiresConsent: boolean; model?: string }; services: Service[]; actions: { id: ActionKind; label: string }[] }
 interface Selection { action: ActionKind; service: string; companyId: string; otherCompany?: string }
 interface Fields { provider: string; accountReference: string; amountText: string; currency: 'ARS'; dueDate: string }
 interface Invoice { id: string; provider: string; accountReference: string; amountCents?: number; currency: 'ARS'; dueDate?: string; action: ActionKind; service: string }
-interface Reading { mode: 'ocr' | 'text' | 'manual'; message: string; confidence?: number }
-interface Draft { draftId: string; text: string; fields: Fields; reading: Reading }
+interface Reading { mode: 'ocr' | 'text' | 'manual' | 'vision'; message: string; confidence?: number }
+interface Draft { evidence?: Record<string, string>; draftId: string; text: string; fields: Fields; reading: Reading }
 interface ActionRecord { id: string; action: ActionKind; provider: string; accountReference: string; amountCents?: number; currency: 'ARS'; status: 'prepared' | 'rejected' | 'pending' | 'information'; reason: string; createdAt: string; receiptId: string | null; service?: string; email?: string; legacy?: boolean }
 const actionLabels = { payment: 'Pagar factura', cancellation: 'Dar de baja', plans: 'Buscar planes' };
 const stepLabels = ['Gestión', 'Servicio', 'Empresa', 'Datos', 'Revisión', 'Resultado'];
@@ -39,6 +39,7 @@ export default function ServiceWizard() {
   const [companySearch, setCompanySearch] = useState('');
   const [otherCompany, setOtherCompany] = useState('');
   const [manual, setManual] = useState(false);
+  const [onlineConsent, setOnlineConsent] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState('');
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -78,7 +79,7 @@ export default function ServiceWizard() {
 
   function discardSource() {
     readingRequest.current?.abort(); readingRequest.current = null;
-    setFile(null); setPreview('');
+    setFile(null); setPreview(''); setOnlineConsent(false);
     if (fileInput.current) fileInput.current.value = '';
   }
 
@@ -101,6 +102,7 @@ export default function ServiceWizard() {
     finally { setBusy(false); }
   }
   function chooseFile(next: File | null) {
+    setOnlineConsent(false);
     setDraft(null); setInvoice(null); setFile(null); setError(''); setMessage(''); setFields({ ...blankFields, provider: companyName });
     if (!next) { discardSource(); return; }
     if (/\.doc$/i.test(next.name)) { discardSource(); setError('El formato DOC antiguo no es compatible. Convertí el archivo a PDF o DOCX, o completá los datos a mano.'); return; }
@@ -110,12 +112,13 @@ export default function ServiceWizard() {
   }
   async function readDocument(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); if (!file) return;
+    if (catalog?.documentReader?.requiresConsent && !onlineConsent) { setError('Confirm� el env�o a Google o complet� los datos a mano.'); return; }
     setBusy(true); setError('');
     const controller = new AbortController(); readingRequest.current = controller;
     try {
       const dataUrl = await fileData(file);
       if (controller.signal.aborted) return;
-      const value = await api<Draft>('/documents/read', { dataUrl, selection }, controller.signal);
+      const value = await api<Draft>('/documents/read', { dataUrl, selection, onlineConsent }, controller.signal);
       if (controller.signal.aborted) return;
       setDraft(value); setFields({ ...blankFields, ...value.fields, provider: companyName });
     } catch (failure) { if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : 'No pudimos leer el archivo. Podés cargar los datos a mano.'); }
@@ -125,7 +128,7 @@ export default function ServiceWizard() {
     event.preventDefault(); setBusy(true); setError('');
     try {
       const value = await api<{ invoice: Invoice }>('/actions/review', { ...(draft ? { draftId: draft.draftId } : {}), selection, fields: { ...fields, provider: companyName } });
-      discardSource(); setDraft(previous => previous ? { ...previous, text: '' } : null); setInvoice(value.invoice); attempt.current = null; setStep(5);
+      discardSource(); setDraft(previous => previous ? { ...previous, text: '', evidence: undefined } : null); setInvoice(value.invoice); attempt.current = null; setStep(5);
     } catch (failure) { setError(failure instanceof Error ? failure.message : 'Revisá los datos antes de continuar.'); }
     finally { setBusy(false); }
   }
@@ -169,8 +172,8 @@ export default function ServiceWizard() {
         {step === 3 && <><label htmlFor="company-search">Buscar empresa</label><div className="search-field"><span aria-hidden="true">⌕</span><input id="company-search" value={companySearch} onChange={event => setCompanySearch(event.target.value)} placeholder="Escribí el nombre de la empresa" /></div><div className="company-options">{service?.companies.filter(item => item.label.toLocaleLowerCase('es').includes(companySearch.toLocaleLowerCase('es')) || item.id === 'other').map(item => <button className={`choice-card ${companyId === item.id ? 'selected' : ''}`} key={item.id} aria-pressed={companyId === item.id} onClick={() => { setCompanyId(item.id); clearDocument(); }}><strong>{item.label}</strong></button>)}</div>{companyId === 'other' && <><label htmlFor="other-company">Nombre de la empresa</label><input id="other-company" required maxLength={80} value={otherCompany} onChange={event => setOtherCompany(event.target.value)} /></>}<button className="primary-button" disabled={!companyId || !companyName} onClick={() => { clearDocument(); setFields({ ...blankFields, provider: companyName }); setStep(4); }}>Continuar</button></>}
         {step === 4 && <>
           <div className="input-mode"><button type="button" className={!manual ? 'selected' : ''} aria-pressed={!manual} disabled={busy} onClick={() => { setManual(false); clearDocument(); }}>Adjuntar documento</button><button type="button" className={manual ? 'selected' : ''} aria-pressed={manual} disabled={busy} onClick={() => { setManual(true); clearDocument(); }}>Completar a mano</button></div>
-          {!manual && <form onSubmit={event => void readDocument(event)}><label htmlFor="service-document">Factura o documento</label><input ref={fileInput} id="service-document" type="file" accept="image/png,image/jpeg,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.docx" disabled={busy} onChange={event => chooseFile(event.target.files?.[0] || null)} aria-describedby="document-help" /><p id="document-help" className="field-help">JPG, PNG, PDF o DOCX. Hasta 4 MB. El DOC antiguo requiere conversión. El archivo se procesa en memoria y no se guarda. La vista previa y el texto leído se eliminan al aceptar los datos o abandonar la gestión.</p><a href="/factura-ejemplo.png" download="factura-ejemplo.png">Descargar una factura ficticia de ejemplo</a>{preview && <img className="invoice-preview" src={preview} alt="Vista previa del documento seleccionado" />}<button className="primary-button" disabled={!file || busy} type="submit">{busy ? 'Leyendo el documento…' : 'Leer datos del documento'}</button>{busy && readingRequest.current && <button className="quiet-button" type="button" onClick={cancelReading}>Cancelar lectura</button>}</form>}
-          {draft && <div className="notice" role="status"><strong>{draft.reading.mode === 'manual' ? 'Completá los datos a mano' : draft.reading.mode === 'ocr' ? 'Texto reconocido en el documento' : 'Texto extraído del documento'}</strong><p>{draft.reading.message}</p>{draft.reading.confidence !== undefined && <span>Puntuación orientativa de lectura: {draft.reading.confidence}/100. Revisá los números y las fechas contra la factura.</span>}</div>}
+          {!manual && <form onSubmit={event => void readDocument(event)}><label htmlFor="service-document">Factura o documento</label><input ref={fileInput} id="service-document" type="file" accept="image/png,image/jpeg,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.docx" disabled={busy} onChange={event => chooseFile(event.target.files?.[0] || null)} aria-describedby="document-help" /><p id="document-help" className="field-help">JPG, PNG, PDF o DOCX. Hasta 4 MB. El DOC antiguo requiere conversión. El archivo se procesa en memoria y no se guarda. La vista previa y el texto leído se eliminan al aceptar los datos o abandonar la gestión.</p>{catalog.documentReader?.requiresConsent && <div className="notice"><p>La lectura con Gemini env�a el contenido del documento a Google. Para el piloto gratuito, us� una factura ficticia o anonimizada, sin datos personales ni confidenciales. La eliminaci�n local no elimina las copias del proveedor.</p><label><input type="checkbox" checked={onlineConsent} disabled={busy} onChange={event => setOnlineConsent(event.target.checked)} /> Confirmo que el documento no contiene datos personales ni confidenciales y autorizo su env�o a Google para leerlo.</label>{!catalog.documentReader.enabled && <p role="alert">La lectura online todav�a no est� configurada. Pod�s completar los campos a mano.</p>}</div>}<a href="/factura-ejemplo.png" download="factura-ejemplo.png">Descargar una factura ficticia de ejemplo</a>{preview && <img className="invoice-preview" src={preview} alt="Vista previa del documento seleccionado" />}<button className="primary-button" disabled={!file || busy || Boolean(catalog.documentReader?.requiresConsent && (!onlineConsent || !catalog.documentReader.enabled))} type="submit">{busy ? 'Leyendo el documento…' : 'Leer datos del documento'}</button>{busy && readingRequest.current && <button className="quiet-button" type="button" onClick={cancelReading}>Cancelar lectura</button>}</form>}
+          {draft && <div className="notice" role="status"><strong>{draft.reading.mode === 'manual' ? 'Completá los datos a mano' : draft.reading.mode === 'vision' ? 'Datos propuestos por Gemini' : draft.reading.mode === 'ocr' ? 'Texto reconocido en el documento' : 'Texto extraído del documento'}</strong><p>{draft.reading.message}</p>{draft.evidence && Object.keys(draft.evidence).length > 0 && <details><summary>Ver citas que respaldan los datos</summary><ul>{Object.entries(draft.evidence).map(([key, quote]) => <li key={key}><strong>{({ providerDetected: 'Empresa', accountReference: 'Cuenta', amountText: 'Importe', dueDate: 'Vencimiento' } as Record<string, string>)[key] || key}:</strong> {quote}</li>)}</ul><p>Las citas tambi�n son propuestas del modelo. Contrastalas con la factura.</p></details>}{draft.reading.confidence !== undefined && <span>Puntuación orientativa de lectura: {draft.reading.confidence}/100. Revisá los números y las fechas contra la factura.</span>}</div>}
           {draft?.text && <details className="ocr-evidence"><summary>Ver texto leído</summary><pre>{draft.text}</pre></details>}
           {(manual || draft) && <form onSubmit={event => void review(event)}><fieldset className="invoice-fields" disabled={busy}><legend>Revisá y completá</legend><label htmlFor="selected-provider">Empresa seleccionada</label><input id="selected-provider" value={companyName} readOnly aria-describedby="provider-help" /><p className="field-help" id="provider-help">Para cambiar la empresa, volvé al paso anterior.</p><label htmlFor="account-reference">{serviceId === 'mobile' ? 'Número o referencia de la línea' : 'Número de cliente o cuenta'}</label><input id="account-reference" required maxLength={120} value={fields.accountReference} onChange={event => setFields({ ...fields, accountReference: event.target.value })} />
             {action === 'payment' && <><label htmlFor="review-amount">Importe</label><input id="review-amount" required inputMode="decimal" placeholder="Ingresá el importe de la factura" aria-describedby="amount-help" value={fields.amountText} onChange={event => setFields({ ...fields, amountText: event.target.value })} /><p id="amount-help" className="field-help">Usá el importe que figura en la factura, con dos decimales. Si este campo está vacío, el lector no pudo identificarlo de forma suficiente.</p><label htmlFor="review-currency">Moneda</label><input id="review-currency" value="ARS · Pesos argentinos" readOnly /><label htmlFor="review-due">Vencimiento</label><input id="review-due" type="date" required value={fields.dueDate} onChange={event => setFields({ ...fields, dueDate: event.target.value })} /></>}

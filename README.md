@@ -167,3 +167,7 @@ El lector amplía y normaliza las imágenes pequeñas antes del OCR. La extracci
 La puntuación del OCR orienta sobre la lectura de caracteres y no garantiza la exactitud de los campos financieros. Los importes extraídos son los impresos en el documento, no una consulta de deuda vigente al prestador. La revisión y confirmación siguen siendo obligatorias.
 
 La regresión de extracción se ejecuta con scripts/invoice-fields-test.mjs y usa datos sintéticos. La prueba local con una imagen compartida por el equipo mejoró la lectura de ambos importes y fechas, sin incorporar esa imagen ni sus datos personales al repositorio. No acredita rendimiento ni exactitud universal en el alojamiento remoto. El parser de respuestas de la interfaz también tolera páginas HTML del proxy y muestra un error comprensible con el estado HTTP.
+
+## Lectura online opcional
+
+La integracion visual de Gemini, sus variables de servidor, restricciones del piloto gratuito y pruebas se documentan en [docs/gemini.md](docs/gemini.md). Sin activarla se conserva la lectura local. Las pruebas automatizadas no requieren una clave ni realizan llamadas reales.

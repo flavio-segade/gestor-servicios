@@ -1,20 +1,22 @@
 import { fork } from 'node:child_process';
 import type { readDocument } from './documents.ts';
+import type { readGeminiDocument } from './gemini-document.ts';
+type DocumentResult = Awaited<ReturnType<typeof readDocument>> | Awaited<ReturnType<typeof readGeminiDocument>>;
 
 export const documentDeadlineMs = 120_000;
 let active = false;
 
 // A dedicated process bounds conversion + OCR together. Killing it also releases its OCR threads.
-export async function readDocumentIsolated(data: unknown, signal?: AbortSignal, deadlineMs = documentDeadlineMs) {
+export async function readDocumentIsolated(data: unknown, signal?: AbortSignal, deadlineMs = documentDeadlineMs, onlineConsent = false) {
   if (typeof data !== 'string' || data.length > 6 * 1024 * 1024) throw new Error('Seleccioná un documento de hasta 4 MB.');
   if (active) throw new Error('Hay otra lectura en curso. Esperá unos instantes.');
   if (signal?.aborted) throw new Error('La lectura fue cancelada.');
   active = true;
   try {
-    return await new Promise<Awaited<ReturnType<typeof readDocument>>>((resolve, reject) => {
+    return await new Promise<DocumentResult>((resolve, reject) => {
       const child = fork(new URL('./document-worker.ts', import.meta.url), [], { execArgv: ['--experimental-strip-types'], stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
       let failure: Error | undefined;
-      let result: Awaited<ReturnType<typeof readDocument>> | undefined;
+      let result: DocumentResult | undefined;
       let settled = false;
       const stop = (error?: Error) => {
         if (settled) return;
@@ -37,7 +39,7 @@ export async function readDocumentIsolated(data: unknown, signal?: AbortSignal, 
         else reject(new Error('La lectura se interrumpió. Volvé a intentarlo.'));
       });
       if (signal?.aborted) cancel();
-      if (!settled) child.send(data as string, error => { if (error) stop(new Error('No pudimos transferir el documento para su lectura.')); });
+      if (!settled) child.send({ dataUrl: data, onlineConsent }, error => { if (error) stop(new Error('No pudimos transferir el documento para su lectura.')); });
       data = undefined;
     });
   } finally { active = false; }

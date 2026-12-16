@@ -1,3 +1,4 @@
+import { documentReaderStatus } from "./gemini-document.ts";
 import { randomBytes } from "node:crypto";
 import { database as db, databaseMode } from "./database.ts";
 import { actions, services, validateSelection } from "../../../packages/contracts/src/catalog.ts";
@@ -17,15 +18,17 @@ function sameProvider(left: string, right: string) {
 
 export async function handleServiceActions(path: string, method: string, user: User, input: Input, signal?: AbortSignal): Promise<Reply | null> {
   const ok = (body: unknown, status = 200): Reply => ({ status, body });
-  if (path === "/api/catalog" && method === "GET") return ok({ actions, services });
+  if (path === "/api/catalog" && method === "GET") return ok({ actions, services, documentReader: documentReaderStatus() });
   if (path === "/api/documents/read" && method === "POST") {
     let selection;
     try { selection = validateSelection(input.selection); }
     catch (error) { return ok({ error: (error as Error).message }, 422); }
     let result;
-    try { const data = input.dataUrl; delete input.dataUrl; result = await readDocumentIsolated(data, signal); }
+    try { const data = input.dataUrl; delete input.dataUrl; result = await readDocumentIsolated(data, signal, undefined, input.onlineConsent === true); }
     catch (error) { return ok({ error: (error as Error).message }, 422); }
     if (signal?.aborted) return ok({ error: "La lectura fue cancelada." }, 422);
+    if ("providerDetected" in result && result.providerDetected && !sameProvider(result.providerDetected, selection.provider)) return ok({ error: "La empresa leída no coincide con la seleccionada. Revisá el documento o elegí otra empresa." }, 422);
+    if ("model" in result.reading) console.info(JSON.stringify({ event: "document_read", provider: "google", ...result.reading, message: undefined }));
     if (result.fields.provider && !sameProvider(result.fields.provider, selection.provider)) return ok({ error: `El documento indica ${result.fields.provider}, pero elegiste ${selection.provider}. VolvÃ© a elegir la empresa o revisÃ¡ el documento.` }, 422);
     const id = randomBytes(16).toString("hex");
     const fields = { ...result.fields, provider: selection.provider };
