@@ -23,6 +23,8 @@ export default function SavedServices({ services, onChoose }: {
   const [items, setItems] = useState<SavedService[]>([]);
   const [service, setService] = useState('');
   const [companyId, setCompanyId] = useState('');
+  const [editing, setEditing] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -57,6 +59,29 @@ export default function SavedServices({ services, onChoose }: {
     }
   }
 
+  async function change(item: SavedService, operation: 'update' | 'delete', data = {}) {
+    setBusy(true);
+    setError('');
+    setMessage('');
+    try {
+      if (operation === 'update') {
+        const { item: updated } = await api<{ item: SavedService }>('/saved-services', { ...data, operation, id: item.id });
+        setItems(previous => previous.map(entry => entry.id === item.id ? updated : entry));
+        setEditing(null);
+        setMessage('Cambios guardados.');
+      } else {
+        await api('/saved-services', { operation, id: item.id });
+        setItems(previous => previous.filter(entry => entry.id !== item.id));
+        setDeleting(null);
+        setMessage('Servicio eliminado de Mis servicios.');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No pudimos modificar el servicio.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const companies = services.find(item => item.id === service)?.companies ?? [];
   return <section className="card">
     <h1>Mis servicios</h1>
@@ -68,7 +93,35 @@ export default function SavedServices({ services, onChoose }: {
           {services.find(option => option.id === item.service)?.label} · {item.otherCompany ||
             services.find(option => option.id === item.service)?.companies.find(option => option.id === item.companyId)?.label}
         </span></div>
-        <button className="secondary-button" onClick={() => onChoose(item)} disabled={busy}>Elegir {item.name}</button>
+        {editing === item.id ? <form onSubmit={event => {
+          event.preventDefault();
+          void change(item, 'update', Object.fromEntries(new FormData(event.currentTarget)));
+        }}>
+          <fieldset className="invoice-fields" disabled={busy}>
+            <legend>Editar {item.name}</legend>
+            <label htmlFor="edit-service-name">Nombre del servicio</label>
+            <input id="edit-service-name" name="name" defaultValue={item.name} required maxLength={80} />
+            <label htmlFor="edit-service-number">Número de cuenta o línea (opcional)</label>
+            <input id="edit-service-number" name="accountReference" defaultValue={item.accountReference ?? ''} maxLength={120} />
+            <p className="field-help">Dejá el campo vacío para quitar el número guardado.</p>
+            <div className="button-row">
+              <button className="primary-button" type="submit">Guardar cambios</button>
+              <button className="quiet-button" type="button" onClick={() => setEditing(null)}>Cancelar edición</button>
+            </div>
+          </fieldset>
+        </form> : deleting === item.id ? <div role="group" aria-label="Confirmar eliminación">
+          <p>¿Eliminar {item.name} de Mis servicios? Las gestiones anteriores seguirán en Mi historial.</p>
+          <div className="button-row">
+            <button className="secondary-button" disabled={busy} onClick={() => void change(item, 'delete')}>Sí, eliminar servicio</button>
+            <button className="quiet-button" disabled={busy} onClick={() => setDeleting(null)}>Cancelar</button>
+          </div>
+        </div> : <div className="button-row">
+          <button className="secondary-button" onClick={() => onChoose(item)} disabled={busy}>Elegir {item.name}</button>
+          <button className="quiet-button" aria-label={'Editar ' + item.name} disabled={busy}
+            onClick={() => { setEditing(item.id); setDeleting(null); setError(''); }}>Editar</button>
+          <button className="quiet-button" aria-label={'Eliminar ' + item.name} disabled={busy}
+            onClick={() => { setDeleting(item.id); setEditing(null); setError(''); }}>Eliminar</button>
+        </div>}
       </li>)}</ul> : <p>Todavía no tenés servicios guardados.</p>}
     <h2>Guardar un servicio</h2>
     <form onSubmit={save}>

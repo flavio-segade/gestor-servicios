@@ -169,6 +169,20 @@ try {
     name: "Empresa incorrecta", service: "electricity", companyId: "movistar",
   }, cookie)).status, 422);
 
+  const editSaved = { operation: "update", id: saved.body.item.id, name: "Luz del departamento" };
+  for (const number of ["1234", "5678", ""]) {
+    const updated = await request("/api/saved-services", { ...editSaved, accountReference: number }, cookie);
+    assert.equal(updated.status, 200);
+    assert.equal(updated.body.item.name, editSaved.name);
+    assert.equal(updated.body.item.accountReference, number || null);
+    assert.equal(updated.body.item.companyId, "edenor");
+  }
+  assert.equal((await request("/api/saved-services", editSaved, other.cookie)).status, 404);
+  const removeSaved = { operation: "delete", id: saved.body.item.id };
+  assert.equal((await request("/api/saved-services", removeSaved, other.cookie)).status, 404);
+  assert.equal((await request("/api/saved-services", removeSaved, cookie)).status, 200);
+  assert.deepEqual((await request("/api/saved-services", undefined, cookie)).body.items, [savedLine.body.item]);
+
   const history = await request("/api/actions/history", undefined, cookie);
   assert.equal(history.status, 200);
   assert.ok(actionIds.every(id => history.body.items.some(item => item.id === id)));

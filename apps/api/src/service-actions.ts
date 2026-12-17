@@ -30,10 +30,30 @@ export async function handleServiceActions(path: string, method: string, user: U
       return ok({ items });
     }
     if (method === "POST") {
+      const operation = input.operation ?? "create";
+      if (operation !== "create" && operation !== "update" && operation !== "delete") {
+        return ok({ error: "La operación no es válida." }, 422);
+      }
+      const id = input.id;
+      if (operation !== "create" && (typeof id !== "string" || !/^[a-f0-9]{32}$/.test(id))) {
+        return ok({ error: "El servicio no es válido." }, 422);
+      }
+      const missing = () => ok({ error: "No encontramos ese servicio guardado." }, 404);
+      if (operation === "delete") {
+        const removed = await db.prepare("DELETE FROM saved_services WHERE id = ? AND user_id = ? RETURNING id").all(id as string, user.id);
+        return removed.length ? ok({ id }) : missing();
+      }
       const name = typeof input.name === "string" ? input.name.trim() : "";
       const reference = input.accountReference === undefined ? "" : input.accountReference;
       if (!name || name.length > 80 || typeof reference !== "string" || reference.length > 120) {
         return ok({ error: "Revisá el nombre y el número de cuenta o línea." }, 422);
+      }
+      if (operation === "update") {
+        const [item] = await db.prepare(`UPDATE saved_services SET name = ?, account_reference = ?
+          WHERE id = ? AND user_id = ?
+          RETURNING id, name, service, company_id AS "companyId", other_company AS "otherCompany",
+          account_reference AS "accountReference"`).all(name, reference.trim() || null, id as string, user.id);
+        return item ? ok({ item }) : missing();
       }
       let selected;
       try { selected = validateSelection({ ...input, action: "payment" }); }
