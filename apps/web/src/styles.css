@@ -180,3 +180,7 @@ input[readonly] { background: #f0f4f6; color: #425c6d; }
   .receipt-print { max-width: none; border: 0; padding: 18px; box-shadow: none; }
   .receipt-print p, .receipt-print dt, .receipt-print dd { color: black; }
 }
+
+.operation-history h2 { margin: 0; font-size: 1.125rem; }
+.operation-history p { margin: 8px 0 0; }
+.operation-history .secondary-button { flex-shrink: 0; }

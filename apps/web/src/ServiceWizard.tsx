@@ -20,6 +20,47 @@ const blankFields: Fields = { provider: '', accountReference: '', amountText: ''
 function money(value: number) { return new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' }).format(value / 100); }
 function dateLabel(value: string) { return new Date(value).toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short' }); }
 function stateLabel(item: ActionRecord) { return item.status === 'information' ? 'Información consultada' : item.status === 'rejected' ? 'No se pudo completar' : item.status === 'pending' ? 'Confirmación pendiente' : item.action === 'cancellation' ? 'Solicitud de baja preparada' : 'Gestión preparada'; }
+function historyStatus(item: ActionRecord) {
+  if (item.action === 'payment' && item.status === 'pending') return {
+    label: 'Pago de prueba pendiente',
+    detail: 'El simulador no confirmó el resultado. Esta gestión no mueve dinero.',
+    next: 'Conservá este intento. No hace falta volver a cargar la factura para consultar lo que quedó registrado.',
+    button: 'Ver detalle del pago',
+  };
+  if (item.action === 'cancellation' && item.status === 'prepared') return {
+    label: 'Solicitud de baja preparada',
+    detail: item.reason,
+    next: 'Podés guardar la constancia interna. Para cancelar el servicio, todavía tenés que solicitar la baja por un canal oficial de la empresa.',
+    button: 'Ver constancia interna',
+  };
+  if (item.status === 'rejected') return {
+    label: 'No se pudo completar',
+    detail: item.reason,
+    next: 'Revisá el motivo. Si querés probar de nuevo, elegí Nueva gestión.',
+    button: 'Ver detalle',
+  };
+  if (item.status === 'information') return {
+    label: 'Información consultada',
+    detail: item.reason,
+    next: 'Si necesitás información actual, iniciá una nueva consulta.',
+    button: 'Ver detalle',
+  };
+  if (item.action === 'payment' && item.status === 'prepared') return {
+    label: 'Pago de prueba registrado',
+    detail: 'El simulador guardó el resultado del pago de prueba.',
+    next: item.receiptId ? 'Podés guardar la constancia interna para recordar el resultado.' : 'Usá este registro para recordar el resultado de la prueba.',
+    button: 'Ver constancia interna',
+  };
+  return {
+    label: stateLabel(item),
+    detail: item.reason,
+    next: item.status === 'pending'
+      ? 'Consultá el resultado guardado antes de iniciar otra gestión.'
+      : 'Abrí la constancia para revisar qué quedó registrado.',
+    button: 'Ver detalle',
+  };
+}
+
 function fileData(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -202,7 +243,25 @@ export default function ServiceWizard() {
         {step > 1 && step < 6 && !attempt.current && <button className="text-button" type="button" disabled={busy} onClick={back}>Volver al paso anterior</button>}
       </section>
     </>}
-    {view === 'history' && <section className="card"><h1 ref={heading} tabIndex={-1}>Mi historial</h1><p>Encontrá el resultado y la constancia de cada gestión.</p>{error && <p className="error" role="alert">{error}</p>}{items.length ? <ul className="history-list">{items.map(item => <li key={item.id}><div><strong>{actionLabels[item.action] || item.action} · {item.provider}</strong><span>{dateLabel(item.createdAt)}</span>{item.legacy && <span>Registro anterior</span>}<span>{stateLabel(item)}</span><span>{item.reason}</span></div>{item.receiptId && <button className="secondary-button" disabled={busy} onClick={() => void openReceipt(item.receiptId!)}>Ver constancia</button>}</li>)}</ul> : <p>Todavía no tenés gestiones guardadas.</p>}</section>}
+    {view === 'history' && <section className="card">
+      <h1 ref={heading} tabIndex={-1}>Mi historial</h1>
+      <p>Revisá qué pasó con cada gestión y qué podés hacer después.</p>
+      {error && <p className="error" role="alert">{error}</p>}
+      {items.length ? <ul className="history-list operation-history">{items.map(item => {
+        const status = historyStatus(item);
+        return <li key={item.id}>
+          <div>
+            <h2>{actionLabels[item.action] || item.action} · {item.provider}</h2>
+            <span>{dateLabel(item.createdAt)}{item.legacy ? ' · Registro anterior' : ''}</span>
+            <p><strong>{status.label}</strong></p>
+            <p>{status.detail}</p>
+            <p><strong>Qué podés hacer ahora</strong><br />{status.next}</p>
+          </div>
+          {item.receiptId && <button className="secondary-button" disabled={busy}
+            onClick={() => void openReceipt(item.receiptId!)}>{status.button}</button>}
+        </li>;
+      })}</ul> : <p>Todavía no tenés gestiones guardadas.</p>}
+    </section>}
     {view === 'receipt' && receipt && <section className="card receipt-print"><span className="section-number">CONSTANCIA DE GESTIÓN</span><h1 ref={heading} tabIndex={-1}>Gestor de servicios</h1><p className="receipt-environment">Entorno de prueba · Sin validez de pago o solicitud real</p><dl className="invoice-details"><div><dt>Referencia</dt><dd>{receipt.id}</dd></div><div><dt>Fecha</dt><dd>{dateLabel(receipt.createdAt)}</dd></div><div><dt>Gestión</dt><dd>{actionLabels[receipt.action] || receipt.action}</dd></div><div><dt>Empresa</dt><dd>{receipt.provider}</dd></div><div><dt>Cuenta o línea</dt><dd>{receipt.accountReference}</dd></div>{typeof receipt.amountCents === 'number' && <div><dt>Importe</dt><dd>{money(receipt.amountCents)}</dd></div>}<div><dt>Estado</dt><dd>{stateLabel(receipt)}</dd></div></dl><p>{receipt.reason}</p><p className="field-help">Esta constancia acredita el registro dentro de la aplicación de prueba. No acredita un pago, una baja ni una contratación ante la empresa.</p><div className="button-row no-print"><button className="primary-button" onClick={() => window.print()}>Imprimir o guardar PDF</button><button className="quiet-button" disabled={busy} onClick={() => void emailReceipt()}>Enviar a mi correo</button><button className="quiet-button" disabled={busy} onClick={() => void showHistory()}>Volver al historial</button></div>{error && <p className="error no-print" role="alert">{error}</p>}{message && <p className="notice no-print" role="status">{message}</p>}</section>}
   </div>;
 }
