@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { apiRequest as api } from './api';
+import SavedServices, { type SavedService } from './SavedServices';
 import MovistarPlans from './MovistarPlans';
 
 type ActionKind = 'payment' | 'cancellation' | 'plans';
@@ -73,8 +74,9 @@ function fileData(file: File): Promise<string> {
 export default function ServiceWizard() {
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [loading, setLoading] = useState(true);
+  const [savedChoice, setSavedChoice] = useState<SavedService | null>(null);
   const [step, setStep] = useState(1);
-  const [view, setView] = useState<'wizard' | 'history' | 'receipt'>('wizard');
+  const [view, setView] = useState<'wizard' | 'history' | 'receipt' | 'saved'>('wizard');
   const [action, setAction] = useState<ActionKind>('payment');
   const [serviceId, setServiceId] = useState('');
   const [companyId, setCompanyId] = useState('');
@@ -102,6 +104,8 @@ export default function ServiceWizard() {
   const browsingPlans = action === 'plans';
   const preparingMobileCancellation = action === 'cancellation' && serviceId === 'mobile' && companyId === 'movistar';
   const visibleSteps = browsingPlans ? ['Gestión', 'Servicio', 'Empresa', 'Planes'] : stepLabels;
+  const progressSteps = visibleSteps.map((label, index) => ({ label, number: index + 1 })).filter(({ number }) => !savedChoice || (number !== 2 && number !== 3));
+  const progressPosition = progressSteps.findIndex(({ number }) => number === step) + 1;
   const service = catalog?.services.find(item => item.id === serviceId);
   const company = service?.companies.find(item => item.id === companyId);
   const companyName = companyId === 'other' ? otherCompany.trim() : company?.label || '';
@@ -137,9 +141,26 @@ export default function ServiceWizard() {
     discardSource(); setDraft(null); setBusy(false); setMessage('Lectura cancelada. Podés seleccionar otro archivo o completar los datos a mano.');
   }
   function startAgain() {
+    setSavedChoice(null);
     clearDocument(); setStep(1); setView('wizard'); setServiceId(''); setCompanyId(''); setOtherCompany(''); setCompanySearch(''); setManual(false); setScenario('success'); setPaymentMethod('demo-wallet');
   }
-  function back() { if (busy || attempt.current) return; setError(''); setMessage(''); if (step <= 4) clearDocument(); setStep(previous => Math.max(1, previous - 1)); }
+  function chooseSaved(item: SavedService) {
+    startAgain();
+    setSavedChoice(item);
+    setServiceId(item.service);
+    setCompanyId(item.companyId);
+    setOtherCompany(item.otherCompany ?? '');
+  }
+  function continueFromAction() {
+    if (!savedChoice) { setStep(2); return; }
+    setFields({ ...blankFields, provider: companyName, accountReference: action === 'plans' ? '' : savedChoice.accountReference ?? '' });
+    setManual(action !== 'plans' && Boolean(savedChoice.accountReference));
+    setStep(4);
+  }
+  function back() {
+    if (!busy && !attempt.current && step === 4 && savedChoice) {
+      clearDocument(); setStep(1); return;
+    } if (busy || attempt.current) return; setError(''); setMessage(''); if (step <= 4) clearDocument(); setStep(previous => Math.max(1, previous - 1)); }
   async function showHistory() {
     setBusy(true); setError(''); setMessage('');
     try { setItems((await api<{ items: ActionRecord[] }>('/actions/history')).items); clearDocument(); setStep(1); setView('history'); }
@@ -205,14 +226,15 @@ export default function ServiceWizard() {
   if (!catalog) return <div className="card"><h1>No pudimos cargar los servicios</h1><p className="error" role="alert">{error}</p><button className="primary-button" onClick={() => window.location.reload()}>Volver a intentar</button></div>;
 
   return <div className="service-wizard">
-    <div className="wizard-toolbar no-print"><div><button className="quiet-button" disabled={busy} onClick={startAgain}>Nueva gestión</button><button className="quiet-button" disabled={busy} onClick={() => void showHistory()}>Mi historial</button></div></div>
+    <div className="wizard-toolbar no-print"><div><button className="quiet-button" disabled={busy} onClick={() => { startAgain(); setView('saved'); }}>Mis servicios</button><button className="quiet-button" disabled={busy} onClick={startAgain}>Nueva gestión</button><button className="quiet-button" disabled={busy} onClick={() => void showHistory()}>Mi historial</button></div></div>
+    {view === 'saved' && <SavedServices services={catalog.services} onChoose={chooseSaved} />}
     {view === 'wizard' && <>
-      <ol className="wizard-progress" aria-label="Pasos de la gestión">{visibleSteps.map((label, index) => <li key={label} className={step === index + 1 ? 'current' : step > index + 1 ? 'complete' : ''} aria-current={step === index + 1 ? 'step' : undefined}><span>{index + 1}</span>{label}</li>)}</ol>
+      <ol className="wizard-progress" aria-label="Pasos de la gestión">{progressSteps.map(({ label, number }, index) => <li key={label} className={step === number ? 'current' : step > number ? 'complete' : ''} aria-current={step === number ? 'step' : undefined}><span>{index + 1}</span>{label}</li>)}</ol>
       <section className="card wizard-card" aria-busy={busy}>
-        <span className="section-number">PASO {step} DE {visibleSteps.length}</span>
+        <span className="section-number">PASO {progressPosition} DE {progressSteps.length}</span>
         <h1 ref={heading} tabIndex={-1}>{step === 4 && browsingPlans ? 'Planes públicos' : ['¿Qué necesitás hacer?', '¿Qué servicio querés gestionar?', '¿A qué empresa?', 'Completá los datos', 'Revisá antes de confirmar', 'Resultado de tu gestión'][step - 1]}</h1>
         {step > 1 && step < 6 && <p className="wizard-context">{actionLabels[action]}{service ? ` · ${service.label}` : ''}{step > 3 && companyName ? ` · ${companyName}` : ''}</p>}
-        {step === 1 && <><p>Elegí una gestión. Después te pediremos solo los datos necesarios.</p><div className="choice-grid">{catalog.actions.map(item => <button className={`choice-card ${action === item.id ? 'selected' : ''}`} type="button" aria-pressed={action === item.id} key={item.id} onClick={() => setAction(item.id)}><strong>{item.label}</strong><span>{item.id === 'payment' ? 'Revisá tu factura y prepará el pago.' : item.id === 'cancellation' ? 'Prepará una solicitud para dar de baja.' : 'Consultá precios y condiciones de planes publicados.'}</span></button>)}</div><button className="primary-button" onClick={() => setStep(2)}>Continuar</button></>}
+        {step === 1 && <><p>{savedChoice ? `Servicio elegido: ${savedChoice.name} · ${companyName}` : 'Elegí una gestión. Después te pediremos solo los datos necesarios.'}</p><div className="choice-grid">{catalog.actions.map(item => <button className={`choice-card ${action === item.id ? 'selected' : ''}`} type="button" aria-pressed={action === item.id} key={item.id} onClick={() => setAction(item.id)}><strong>{item.label}</strong><span>{item.id === 'payment' ? 'Revisá tu factura y prepará el pago.' : item.id === 'cancellation' ? 'Prepará una solicitud para dar de baja.' : 'Consultá precios y condiciones de planes publicados.'}</span></button>)}</div><button className="primary-button" onClick={continueFromAction}>Continuar</button></>}
         {step === 2 && <><label htmlFor="service-search">Tipo de servicio</label><select id="service-search" value={serviceId} onChange={event => { setServiceId(event.target.value); setCompanyId(''); setCompanySearch(''); clearDocument(); }}><option value="">Elegí un servicio</option>{catalog.services.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select><button className="primary-button" disabled={!serviceId} onClick={() => setStep(3)}>Continuar</button></>}
         {step === 3 && <><label htmlFor="company-search">Buscar empresa</label><div className="search-field"><span aria-hidden="true">⌕</span><input id="company-search" value={companySearch} onChange={event => setCompanySearch(event.target.value)} placeholder="Escribí el nombre de la empresa" /></div><div className="company-options">{service?.companies.filter(item => item.label.toLocaleLowerCase('es').includes(companySearch.toLocaleLowerCase('es')) || item.id === 'other').map(item => <button className={`choice-card ${companyId === item.id ? 'selected' : ''}`} key={item.id} aria-pressed={companyId === item.id} onClick={() => { setCompanyId(item.id); clearDocument(); }}><strong>{item.label}</strong></button>)}</div>{companyId === 'other' && <><label htmlFor="other-company">Nombre de la empresa</label><input id="other-company" required maxLength={80} value={otherCompany} onChange={event => setOtherCompany(event.target.value)} /></>}<button className="primary-button" disabled={!companyId || !companyName} onClick={() => { clearDocument(); setFields({ ...blankFields, provider: companyName }); setStep(4); }}>Continuar</button></>}
         {step === 4 && browsingPlans && (serviceId === 'mobile' && companyId === 'movistar'

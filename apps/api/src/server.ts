@@ -207,7 +207,7 @@ const server = createServer(async (request, response) => {
     if (path.startsWith("/api/")) {
       const user = await currentUser(request);
       if (!user) return json(response, 401, { error: "Ingresá a tu cuenta para continuar." });
-      if (["/api/catalog", "/api/documents/read", "/api/actions/review", "/api/actions/history", "/api/actions"].includes(path) || /^\/api\/receipts\//.test(path)) {
+      if (["/api/catalog", "/api/saved-services", "/api/documents/read", "/api/actions/review", "/api/actions/history", "/api/actions"].includes(path) || /^\/api\/receipts\//.test(path)) {
         const input = method === "POST" ? await body(request) : {};
         const result = await handleServiceActions(path, method, user, input, processing.signal);
         if (result) return json(response, result.status, result.body);

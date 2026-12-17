@@ -153,6 +153,22 @@ try {
   assert.equal((await request("/api/actions", cancellationData, cookie)).body.action.id, prepared.body.action.id);
   actionIds.push(prepared.body.action.id);
 
+  const saved = await request("/api/saved-services", {
+    name: "Luz de casa", service: "electricity", companyId: "edenor",
+  }, cookie);
+  assert.equal(saved.status, 201);
+  assert.equal(saved.body.item.accountReference, null);
+  const savedLine = await request("/api/saved-services", {
+    name: "Mi celular", service: "mobile", companyId: "movistar", accountReference: "1100000000",
+  }, cookie);
+  assert.equal(savedLine.status, 201);
+  const savedList = await request("/api/saved-services", undefined, cookie);
+  assert.deepEqual(savedList.body.items, [saved.body.item, savedLine.body.item]);
+  assert.deepEqual((await request("/api/saved-services", undefined, other.cookie)).body.items, []);
+  assert.equal((await request("/api/saved-services", {
+    name: "Empresa incorrecta", service: "electricity", companyId: "movistar",
+  }, cookie)).status, 422);
+
   const history = await request("/api/actions/history", undefined, cookie);
   assert.equal(history.status, 200);
   assert.ok(actionIds.every(id => history.body.items.some(item => item.id === id)));

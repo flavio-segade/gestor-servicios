@@ -22,6 +22,30 @@ function sameProvider(left: string, right: string) {
 
 export async function handleServiceActions(path: string, method: string, user: User, input: Input, signal?: AbortSignal): Promise<Reply | null> {
   const ok = (body: unknown, status = 200): Reply => ({ status, body });
+  if (path === "/api/saved-services") {
+    if (method === "GET") {
+      const items = await db.prepare(`SELECT id, name, service, company_id AS "companyId",
+        other_company AS "otherCompany", account_reference AS "accountReference"
+        FROM saved_services WHERE user_id = ? ORDER BY name, id`).all(user.id);
+      return ok({ items });
+    }
+    if (method === "POST") {
+      const name = typeof input.name === "string" ? input.name.trim() : "";
+      const reference = input.accountReference === undefined ? "" : input.accountReference;
+      if (!name || name.length > 80 || typeof reference !== "string" || reference.length > 120) {
+        return ok({ error: "Revisá el nombre y el número de cuenta o línea." }, 422);
+      }
+      let selected;
+      try { selected = validateSelection({ ...input, action: "payment" }); }
+      catch (error) { return ok({ error: (error as Error).message }, 422); }
+      const item = { id: randomBytes(16).toString("hex"), name, service: selected.service,
+        companyId: selected.companyId, otherCompany: selected.otherCompany ?? null,
+        accountReference: reference.trim() || null };
+      await db.prepare("INSERT INTO saved_services (id, user_id, name, service, company_id, other_company, account_reference) VALUES (?, ?, ?, ?, ?, ?, ?)")
+        .run(item.id, user.id, item.name, item.service, item.companyId, item.otherCompany, item.accountReference);
+      return ok({ item }, 201);
+    }
+  }
   if (path === "/api/catalog" && method === "GET") return ok({ actions, services, documentReader: documentReaderStatus() });
   if (path === "/api/documents/read" && method === "POST") {
     let selection;
